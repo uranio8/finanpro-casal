@@ -355,8 +355,8 @@ export default function DashboardView({
     paidPercentage >= 80
       ? 'Quase tudo quitado neste mês! Vocês estão dando um show de organização ✨'
       : paidPercentage >= 40
-      ? 'Mais da metade do caminho! O controle financeiro do mês está indo muito bem 🌱'
-      : 'Mês começando! Acompanhem os próximos vencimentos para manter tudo em dia 💡';
+        ? 'Mais da metade do caminho! O controle financeiro do mês está indo muito bem 🌱'
+        : 'Mês começando! Acompanhem os próximos vencimentos para manter tudo em dia 💡';
 
   return (
     <div className="view-container">
@@ -525,8 +525,8 @@ export default function DashboardView({
                   {nextDueDays === 0
                     ? 'Vence hoje!'
                     : nextDueDays > 0
-                    ? `faltam ${nextDueDays} dias`
-                    : `${Math.abs(nextDueDays)} dias em atraso`}
+                      ? `faltam ${nextDueDays} dias`
+                      : `${Math.abs(nextDueDays)} dias em atraso`}
                 </span>
               </>
             ) : (

@@ -131,6 +131,7 @@ export default function CommitmentsView({
 
   // Enrich commitments with live progress from linked transactions
   const enrichedCommitments = useMemo(() => {
+    const activeYm = state.selectedMonth || '2026-11';
     return commitments
       .filter((c) => (ownerFilter === 'all' ? true : c.owner === ownerFilter))
       .map((c) => {
@@ -138,24 +139,52 @@ export default function CommitmentsView({
           .filter((t) => t.commitmentId === c.id)
           .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 
-        const regularLinked = linked.filter((t) => t.installmentNumber > 0);
+        const regularLinked = linked.filter((t) => t.installmentNumber !== 0);
         const hasDownPaymentTx = linked.some((t) => t.installmentNumber === 0);
 
-        const totalScheduled =
-          linked.length > 0
-            ? linked.reduce((acc, t) => acc + Number(t.amount || 0), 0)
-            : Number(c.totalAmount || 0);
+        const positiveRegularAmounts = regularLinked
+          .map((t) => Number(t.amount || 0))
+          .filter((v) => v > 0);
+        const baseMonthlyAmount = Number(
+          c.monthlyAmount ||
+            (positiveRegularAmounts.length > 0 ? Math.min(...positiveRegularAmounts) : 0) ||
+            c.totalAmount ||
+            0
+        );
 
-        const totalPaid = linked
-          .filter((t) => t.status === 'paid')
-          .reduce((acc, t) => acc + Number(t.amount || 0), 0);
+        let totalScheduled = 0;
+        let totalPaid = 0;
+        let remaining = 0;
 
-        const remaining = Math.max(0, totalScheduled - totalPaid);
+        if (c.isIndefinite) {
+          // Para conta fixa contínua (♾️ Fixa Mensal), exibe o valor mensal vigente (não multiplica meses futuros)
+          const monthTx =
+            regularLinked.find((t) => (t.dueDate || '').startsWith(activeYm)) ||
+            regularLinked[regularLinked.length - 1];
+          const monthAmt = Number(monthTx?.amount || baseMonthlyAmount || 0);
+          totalScheduled = monthAmt;
+          totalPaid = monthTx?.status === 'paid' ? monthAmt : 0;
+          remaining = monthTx?.status === 'paid' ? 0 : monthAmt;
+        } else {
+          totalScheduled =
+            linked.length > 0
+              ? linked.reduce((acc, t) => acc + Number(t.amount || 0), 0)
+              : Number(c.totalAmount || 0);
+
+          totalPaid = linked
+            .filter((t) => t.status === 'paid')
+            .reduce((acc, t) => acc + Number(t.amount || 0), 0);
+
+          remaining = Math.max(0, Number((totalScheduled - totalPaid).toFixed(2)));
+        }
+
         const progressPct =
           totalScheduled > 0 ? Math.min(100, Math.round((totalPaid / totalScheduled) * 100)) : 0;
 
         const paidInstallmentsCount = regularLinked.filter((t) => t.status === 'paid').length;
-        const totalInstallmentsCount = regularLinked.length || c.installmentsCount || 1;
+        const totalInstallmentsCount = c.isIndefinite
+          ? 1
+          : regularLinked.length || c.installmentsCount || 1;
         const isSettled = c.isIndefinite
           ? c.active === false
           : remaining <= 0.01 && linked.length > 0;
@@ -174,6 +203,7 @@ export default function CommitmentsView({
           cardObj,
           linked,
           hasDownPaymentTx,
+          baseMonthlyAmount,
           totalScheduled,
           totalPaid,
           remaining,
@@ -184,7 +214,7 @@ export default function CommitmentsView({
           computedEndDate
         };
       });
-  }, [commitments, transactions, ownerFilter, cards]);
+  }, [commitments, transactions, ownerFilter, cards, state.selectedMonth]);
 
   const filteredList = useMemo(() => {
     return enrichedCommitments.filter((c) => {
@@ -205,7 +235,7 @@ export default function CommitmentsView({
     const isIndefinite = isRecurring && form.installmentsCount === 'indefinite';
     const isMonthlyInput = isRecurring || form.valueMode === 'monthly';
     const effectiveDownPayment = (!isRecurring && form.hasDownPayment) ? Number(form.downPayment) || 0 : 0;
-    const count = isIndefinite ? 12 : Math.max(1, parseInt(form.installmentsCount, 10) || 1);
+    const count = isIndefinite ? 1 : Math.max(1, parseInt(form.installmentsCount, 10) || 1);
 
     if (rawVal <= 0) return { list: [], endDate: form.startDate, valid: false, totalCalculated: 0, isIndefinite };
 
@@ -287,7 +317,7 @@ export default function CommitmentsView({
       monthlyAmount: isRecurring ? total : installmentPreview.list[0]?.amount || total,
       totalAmount: installmentPreview.totalCalculated || total,
       downPayment: (!isRecurring && form.hasDownPayment) ? Number(form.downPayment) || 0 : 0,
-      installmentsCount: installmentPreview.isIndefinite ? 12 : parseInt(form.installmentsCount, 10) || 1,
+      installmentsCount: installmentPreview.isIndefinite ? 1 : parseInt(form.installmentsCount, 10) || 1,
       endDate: installmentPreview.endDate,
       generatedInstallments: installmentPreview.list
     });
@@ -467,15 +497,18 @@ export default function CommitmentsView({
 
   const openEditCommitmentModal = (comm) => {
     const paidRegular = (comm.linked || []).filter(
-      (t) => t.status === 'paid' && t.installmentNumber > 0
+      (t) => t.status === 'paid' && t.installmentNumber !== 0
     );
     const pendingRegular = (comm.linked || []).filter(
-      (t) => t.status === 'pending' && t.installmentNumber > 0
+      (t) => t.status === 'pending' && t.installmentNumber !== 0
     );
+    const pendingAmounts = pendingRegular
+      .map((t) => Number(t.amount || 0))
+      .filter((v) => v > 0);
     const sampleAmount =
-      pendingRegular.length > 0
-        ? pendingRegular[0].amount
-        : comm.monthlyAmount || comm.totalAmount || '';
+      pendingAmounts.length > 0
+        ? Math.min(...pendingAmounts)
+        : comm.monthlyAmount || comm.baseMonthlyAmount || comm.totalAmount || '';
     const firstPendingDate =
       pendingRegular[0]?.dueDate ||
       (paidRegular.length > 0

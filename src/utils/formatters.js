@@ -540,6 +540,26 @@ export function syncMonthIncomeAndTitheTransactions(state, targetYearMonth) {
   }
 
   // 5. Contas Fixas Recorrentes Contínuas (sem data final / isIndefinite)
+  // Remove lançamentos automáticos pendentes de contas contínuas em meses futuros (> ym) para nunca acumular saldo infinito ao apenas navegar pelos meses
+  for (let i = newTransactions.length - 1; i >= 0; i--) {
+    const t = newTransactions[i];
+    const isAutoIndef =
+      t.isIndefiniteRecurrence ||
+      String(t.id || '').startsWith('tx-indef-') ||
+      String(t.id || '').startsWith('tx-rec-');
+    if (
+      isAutoIndef &&
+      t.status === 'pending' &&
+      t.dueDate &&
+      t.dueDate.slice(0, 7) > ym
+    ) {
+      const parentComm = (state.commitments || []).find((c) => c.id === t.commitmentId);
+      if (!parentComm || parentComm.isIndefinite) {
+        newTransactions.splice(i, 1);
+      }
+    }
+  }
+
   const indefiniteComms = (state.commitments || []).filter(
     (c) =>
       c.type === 'recurring' &&
@@ -553,7 +573,11 @@ export function syncMonthIncomeAndTitheTransactions(state, targetYearMonth) {
     );
     if (!existsInYm) {
       const day = c.dueDay || Number((c.startDate || '').split('-')[2]) || 10;
-      const amt = Number(c.monthlyAmount || c.totalAmount || 0);
+      const linkedRegular = newTransactions
+        .filter((t) => t.commitmentId === c.id && t.installmentNumber !== 0 && Number(t.amount) > 0)
+        .map((t) => Number(t.amount));
+      const baseSample = linkedRegular.length > 0 ? Math.min(...linkedRegular) : 0;
+      const amt = Number(c.monthlyAmount || baseSample || c.totalAmount || 0);
       if (amt > 0) {
         newTransactions.push({
           id: `tx-indef-${c.id}-${ym}`,
@@ -569,6 +593,7 @@ export function syncMonthIncomeAndTitheTransactions(state, targetYearMonth) {
           paidBy: c.paidBy || (c.owner === 'partner2' ? 'partner2' : 'partner1'),
           paymentMethod: c.paymentMethod || 'PIX',
           cardId: c.paymentMethod === 'Cartão de Crédito' ? c.cardId || '' : '',
+          installmentNumber: 1,
           isIndefiniteRecurrence: true
         });
       }

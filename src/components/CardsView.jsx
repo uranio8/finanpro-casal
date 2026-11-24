@@ -118,8 +118,19 @@ export default function CardsView({
           : 100;
 
       // Total credit limit blocked by all pending installments across all months
+      // (For indefinite recurring subscriptions, only count up to the selected month so future months don't block credit card limit)
       const totalUsedLimit = allCardTxs
-        .filter((t) => t.status === 'pending')
+        .filter((t) => {
+          if (t.status !== 'pending') return false;
+          const isIndef =
+            t.isIndefiniteRecurrence ||
+            String(t.id || '').startsWith('tx-indef-') ||
+            String(t.id || '').startsWith('tx-rec-');
+          if (isIndef && t.dueDate && t.dueDate.slice(0, 7) > selectedMonth) {
+            return false;
+          }
+          return true;
+        })
         .reduce((acc, t) => acc + Number(t.amount || 0), 0);
 
       const availableLimit = Math.max(0, Number(card.limit || 0) - totalUsedLimit);

@@ -24,7 +24,10 @@ import {
   checkRemoteUpdatedAt,
   mergeCloudAndLocalState
 } from './utils/supabaseSync';
-import { loadInitialFinanceState } from './utils/stateMigration';
+import {
+  loadInitialFinanceState,
+  sanitizeAndRepairCommitmentsState
+} from './utils/stateMigration';
 import DashboardView from './components/DashboardView';
 import TransactionsView from './components/TransactionsView';
 
@@ -123,7 +126,6 @@ export default function App() {
       const res = await pullStateFromSupabase(supabaseConfig);
       if (cancelled) return;
       if (res.ok && res.payload) {
-        skipNextAutoPushRef.current = true;
         lastSyncedAtRef.current = res.updatedAt || new Date().toISOString();
         handleImportBackup(res.payload, { silentToast: true });
         setCloudSyncStatus('synced');
@@ -342,52 +344,13 @@ export default function App() {
     return res;
   };
 
-  // Navegação de Mês na Sidebar garantindo sincronização de Salários, Primícias e Recorrentes
+  // Navegação de Mês na Sidebar garantindo sincronização de Salários, Primícias e Recorrentes Contínuas
   const handleNavigateMonth = (delta) => {
     setState((prev) => {
       const nextMonth = shiftYearMonth(prev.selectedMonth, delta);
-      let nextTransactions = [...(prev.transactions || [])];
-
-      // Ao avançar para um mês futuro, gera automaticamente contas fixas recorrentes ativas que ainda não existam no mês
-      if (delta > 0) {
-        const existingCommIdsInMonth = new Set(
-          nextTransactions
-            .filter((t) => t.dueDate?.startsWith(nextMonth) && t.commitmentId)
-            .map((t) => t.commitmentId)
-        );
-        const recurringComms = (prev.commitments || []).filter(
-          (c) =>
-            c.type === 'recurring' &&
-            c.active !== false &&
-            (!c.startDate || c.startDate.slice(0, 7) <= nextMonth) &&
-            !existingCommIdsInMonth.has(c.id)
-        );
-        const nowIso = new Date().toISOString();
-        recurringComms.forEach((c) => {
-          const day = c.dueDay || Number(c.startDate?.split('-')[2]) || 10;
-          nextTransactions.push({
-            id: `tx-rec-${c.id}-${nextMonth}`,
-            commitmentId: c.id,
-            title: c.title,
-            type: 'expense',
-            category: c.category || 'moradia',
-            amount: Number(c.monthlyAmount || c.totalAmount || 0),
-            dueDate: buildSafeDueDate(nextMonth, day),
-            paidDate: '',
-            status: 'pending',
-            owner: c.owner || 'joint',
-            paidBy: c.owner === 'partner2' ? 'partner2' : 'partner1',
-            paymentMethod: c.paymentMethod || 'PIX',
-            cardId: c.cardId || '',
-            updatedAt: nowIso
-          });
-        });
-      }
-
       const nextState = {
         ...prev,
-        selectedMonth: nextMonth,
-        transactions: nextTransactions
+        selectedMonth: nextMonth
       };
       return {
         ...nextState,
@@ -558,8 +521,9 @@ export default function App() {
                     cardId: effectiveCardId
                   }
                   : {}),
-                totalAmount: newTotal,
-                endDate: newEnd || c.endDate
+                monthlyAmount: c.isIndefinite ? amountNum : c.monthlyAmount || amountNum,
+                totalAmount: c.isIndefinite ? amountNum : newTotal,
+                endDate: c.isIndefinite ? null : newEnd || c.endDate
               }
               : c
           );
@@ -1368,8 +1332,14 @@ export default function App() {
         (t) => t.installmentNumber !== 0 && t.status === 'pending'
       );
 
+      const pendingAmounts = existingPendingTxs
+        .map((t) => Number(t.amount || 0))
+        .filter((v) => v > 0);
+      const minPendingAmount =
+        pendingAmounts.length > 0 ? Math.min(...pendingAmounts) : 0;
+
       const fallbackAmount =
-        existingPendingTxs[0]?.amount ||
+        minPendingAmount ||
         existingComm?.monthlyAmount ||
         existingComm?.totalAmount ||
         0;
@@ -1380,7 +1350,7 @@ export default function App() {
           : Number(fallbackAmount);
 
       const targetTotalCount = isIndefinite
-        ? paidRegularCount + Math.max(existingPendingTxs.length, 12)
+        ? paidRegularCount + 1
         : Math.max(
             paidRegularCount,
             parseInt(updates.installmentsCount, 10) ||
@@ -1447,7 +1417,7 @@ export default function App() {
               type: effectiveType,
               isIndefinite,
               active: true,
-              installmentsCount: isIndefinite ? 12 : targetTotalCount,
+              installmentsCount: isIndefinite ? 1 : targetTotalCount,
               monthlyAmount: monthlyVal,
               dueDay,
               category: updates.category,
@@ -2017,7 +1987,7 @@ export default function App() {
         ? parsedState.commitments.map((c) => ({ ...c, cardId: mapCardId(c.cardId) }))
         : INITIAL_STATE.commitments;
 
-      const importedBase = {
+      const importedBase = sanitizeAndRepairCommitmentsState({
         ...INITIAL_STATE,
         ...parsedState,
         version: parsedState.version || '2.0.0',
@@ -2028,15 +1998,17 @@ export default function App() {
           ...INITIAL_STATE.couple,
           ...(parsedState.couple || {})
         }
-      };
+      });
 
-      setState({
+      const syncedState = {
         ...importedBase,
         transactions: syncMonthIncomeAndTitheTransactions(
           importedBase,
           importedBase.selectedMonth || '2026-11'
         )
-      });
+      };
+
+      setState(syncedState);
       if (!options.silentToast) {
         showToast('Backup JSON restaurado com sucesso! ✨');
       }

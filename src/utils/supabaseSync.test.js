@@ -40,3 +40,4 @@ describe('mergeCloudAndLocalState', () => {
     expect(merged.transactions).toHaveLength(0);
   });
 });
+

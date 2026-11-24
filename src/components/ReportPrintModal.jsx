@@ -249,8 +249,8 @@ export default function ReportPrintModal({ state, onClose }) {
                   {couple.splitMode === 'unified'
                     ? 'Tudo Junto (Caixa Único)'
                     : couple.splitMode === 'proportional'
-                    ? 'Proporcional à Renda'
-                    : 'Divisão 50/50'}
+                      ? 'Proporcional à Renda'
+                      : 'Divisão 50/50'}
                 </strong>
               </p>
             </div>
@@ -326,8 +326,8 @@ export default function ReportPrintModal({ state, onClose }) {
                             cat.id === 'dizimo'
                               ? currentMonthData.totalPrimicias
                               : currentMonthData.nonTitheExpenses
-                                  .filter((t) => t.category === cat.id)
-                                  .reduce((a, t) => a + Number(t.amount || 0), 0);
+                                .filter((t) => t.category === cat.id)
+                                .reduce((a, t) => a + Number(t.amount || 0), 0);
                           const budget = Number(categoryBudgets[cat.id] || 0);
                           if (spent === 0 && budget === 0) return null;
                           return (
@@ -472,9 +472,8 @@ export default function ReportPrintModal({ state, onClose }) {
                             {formatCurrency(m.regularExpensesTotal)}
                           </td>
                           <td
-                            className={`text-center font-mono-val ${
-                              m.freeBalance >= 0 ? 'text-emerald' : 'text-danger'
-                            }`}
+                            className={`text-center font-mono-val ${m.freeBalance >= 0 ? 'text-emerald' : 'text-danger'
+                              }`}
                           >
                             <strong>{formatCurrency(m.freeBalance)}</strong>
                           </td>

@@ -8,6 +8,186 @@ export function mapLegacyCardId(cid) {
   return cid;
 }
 
+export function sanitizeAndRepairCommitmentsState(state) {
+  if (!state || typeof state !== 'object') return state;
+  const commitments = Array.isArray(state.commitments) ? state.commitments : [];
+  let transactions = Array.isArray(state.transactions) ? [...state.transactions] : [];
+  const deletedIds = { ...(state.deletedIds || {}) };
+  const nowIso = new Date().toISOString();
+  const activeYm = state.selectedMonth || '2026-11';
+  let didRepair = false;
+
+  const repairedCommitments = commitments.map((c) => {
+    const linked = transactions
+      .filter((t) => t.commitmentId === c.id)
+      .sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''));
+
+    if (linked.length === 0) {
+      const safeMonthly = Number(c.monthlyAmount || c.totalAmount || 0);
+      return {
+        ...c,
+        monthlyAmount: safeMonthly
+      };
+    }
+
+    const downPaymentTx = linked.find((t) => t.installmentNumber === 0) || null;
+    const regularTxs = linked.filter((t) => t.installmentNumber !== 0);
+
+    const positiveAmounts = regularTxs
+      .map((t) => Number(t.amount || 0))
+      .filter((v) => v > 0);
+
+    // O menor valor positivo entre as parcelas regulares é o valor base real da parcela mensal
+    const minAmount =
+      positiveAmounts.length > 0
+        ? Math.min(...positiveAmounts)
+        : Number(c.monthlyAmount || c.totalAmount || 0);
+    const maxAmount =
+      positiveAmounts.length > 0 ? Math.max(...positiveAmounts) : minAmount;
+
+    // Detecta salto exponencial (ex: parcela gerada com a soma total acumulada)
+    const hasExponentialGrowth = minAmount > 0 && maxAmount > minAmount * 1.45;
+    const isIndefinite = Boolean(c.isIndefinite);
+    const targetCount = isIndefinite
+      ? 1
+      : Math.max(1, parseInt(c.installmentsCount, 10) || regularTxs.length || 1);
+
+    // 1. Deduplicar parcelas regulares por mês (YYYY-MM) para remover duplicatas tx-rec-* / tx-indef-*
+    const byMonth = new Map();
+    for (const tx of regularTxs) {
+      const ym = (tx.dueDate || '').slice(0, 7);
+      if (!byMonth.has(ym)) {
+        byMonth.set(ym, tx);
+      } else {
+        const existing = byMonth.get(ym);
+        // Prioriza parcela já paga ou parcela original (não gerada por tx-rec / tx-indef)
+        const existingIsAuto =
+          String(existing.id || '').startsWith('tx-rec-') ||
+          String(existing.id || '').startsWith('tx-indef-');
+        const currentIsAuto =
+          String(tx.id || '').startsWith('tx-rec-') ||
+          String(tx.id || '').startsWith('tx-indef-');
+        if (
+          (tx.status === 'paid' && existing.status !== 'paid') ||
+          (!currentIsAuto && existingIsAuto)
+        ) {
+          byMonth.set(ym, tx);
+        }
+      }
+    }
+
+    let keptRegular = Array.from(byMonth.values()).sort((a, b) =>
+      (a.dueDate || '').localeCompare(b.dueDate || '')
+    );
+
+    if (isIndefinite) {
+      // Para conta fixa contínua (♾️ Fixa Mensal), mantém apenas meses já pagos ou até o mês ativo (ou o 1º lançamento se futuro)
+      const filteredIndef = keptRegular.filter((t) => {
+        const ym = (t.dueDate || '').slice(0, 7);
+        return t.status === 'paid' || ym <= activeYm;
+      });
+      keptRegular =
+        filteredIndef.length > 0 ? filteredIndef : keptRegular.slice(0, 1);
+    } else if (keptRegular.length > targetCount) {
+      // Para compromissos com número definido de parcelas, remove parcelas excedentes geradas além do prazo contratado
+      keptRegular = keptRegular.slice(0, targetCount);
+    }
+
+    const keptIds = new Set(keptRegular.map((t) => t.id));
+    if (downPaymentTx) keptIds.add(downPaymentTx.id);
+
+    linked.forEach((t) => {
+      if (!keptIds.has(t.id)) {
+        deletedIds[t.id] = nowIso;
+        didRepair = true;
+      }
+    });
+
+    const trueMonthlyAmount = Number(
+      (
+        hasExponentialGrowth
+          ? minAmount
+          : Number(c.monthlyAmount) > 0 && Number(c.monthlyAmount) <= minAmount * 1.45
+          ? Number(c.monthlyAmount)
+          : minAmount
+      ).toFixed(2)
+    );
+
+    if (
+      hasExponentialGrowth ||
+      linked.length !== keptIds.size ||
+      Number(c.monthlyAmount || 0) !== trueMonthlyAmount
+    ) {
+      didRepair = true;
+    }
+
+    // Filtra e corrige os lançamentos mantidos deste compromisso
+    transactions = transactions
+      .filter((t) => t.commitmentId !== c.id || keptIds.has(t.id))
+      .map((t) => {
+        if (t.commitmentId !== c.id || t.installmentNumber === 0) return t;
+        const idx = keptRegular.findIndex((r) => r.id === t.id);
+        const instNum = idx >= 0 ? idx + 1 : 1;
+        const currentAmt = Number(t.amount || 0);
+        const needsAmountFix =
+          hasExponentialGrowth ||
+          currentAmt <= 0 ||
+          (trueMonthlyAmount > 0 && currentAmt > trueMonthlyAmount * 1.45);
+        const fixedAmt = needsAmountFix ? trueMonthlyAmount : currentAmt;
+
+        if (
+          needsAmountFix ||
+          t.installmentNumber !== instNum ||
+          Boolean(t.isIndefiniteRecurrence) !== isIndefinite
+        ) {
+          return {
+            ...t,
+            amount: fixedAmt,
+            installmentNumber: instNum,
+            totalInstallments: isIndefinite ? undefined : keptRegular.length,
+            isIndefiniteRecurrence: isIndefinite,
+            updatedAt: nowIso
+          };
+        }
+        return t;
+      });
+
+    const updatedLinked = transactions
+      .filter((t) => t.commitmentId === c.id)
+      .sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''));
+
+    const recalculatedTotal = isIndefinite
+      ? trueMonthlyAmount
+      : Number(
+          updatedLinked
+            .reduce((acc, t) => acc + Number(t.amount || 0), 0)
+            .toFixed(2)
+        );
+
+    const lastDate = isIndefinite
+      ? null
+      : updatedLinked.length > 0
+      ? updatedLinked[updatedLinked.length - 1].dueDate
+      : c.endDate;
+
+    return {
+      ...c,
+      monthlyAmount: trueMonthlyAmount,
+      totalAmount: recalculatedTotal,
+      installmentsCount: isIndefinite ? 1 : keptRegular.length,
+      endDate: lastDate,
+      ...(didRepair ? { updatedAt: nowIso } : {})
+    };
+  });
+
+  return {
+    ...state,
+    commitments: repairedCommitments,
+    transactions,
+    deletedIds
+  };
+}
+
 export function loadInitialFinanceState(storageKey) {
   try {
     const saved = localStorage.getItem(storageKey);
@@ -101,11 +281,13 @@ export function loadInitialFinanceState(storageKey) {
         deletedIds: parsed.deletedIds || {}
       };
 
+      const repairedLoadedState = sanitizeAndRepairCommitmentsState(baseLoadedState);
+
       return {
-        ...baseLoadedState,
+        ...repairedLoadedState,
         transactions: syncMonthIncomeAndTitheTransactions(
-          baseLoadedState,
-          baseLoadedState.selectedMonth || '2026-11'
+          repairedLoadedState,
+          repairedLoadedState.selectedMonth || '2026-11'
         )
       };
     }
