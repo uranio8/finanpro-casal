@@ -1118,9 +1118,12 @@ export default function App() {
       id: `tlog-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       date: logEntry.date || `${state.selectedMonth}-05`,
       kind: logEntry.kind === 'expense' ? 'expense' : 'earning',
+      fruitId: logEntry.fruitId || null,
+      qtySold: Number(logEntry.qtySold) > 0 ? Number(logEntry.qtySold) : 0,
+      unit: logEntry.unit || '',
       label:
         (logEntry.label || '').trim() ||
-        (logEntry.kind === 'expense' ? '🍔 Merenda / Rua' : '💰 Corridas Uber'),
+        (logEntry.kind === 'expense' ? '🍔 Merenda / Rua' : '💰 Venda / Ganho'),
       amount: Number(Number(logEntry.amount).toFixed(2))
     };
 
@@ -1131,10 +1134,11 @@ export default function App() {
 
       const nextExtraIncomes = (prev.extraIncomes || []).map((item) => {
         if (item.id !== tankId) return item;
+        const hasFruitList = Array.isArray(item.fruitItems) && item.fruitItems.length > 0;
         const existingLogs = Array.isArray(item.tankLogs)
           ? item.tankLogs
           : [
-              ...(Number(item.grossAmount || 0) > 0
+              ...(!hasFruitList && Number(item.grossAmount || 0) > 0
                 ? [
                     {
                       id: `tlog-init-earn-${item.id}`,
@@ -1151,7 +1155,7 @@ export default function App() {
                       id: `tlog-init-exp-${item.id}`,
                       date: item.date,
                       kind: 'expense',
-                      label: '🍔 Custos de rua iniciais',
+                      label: '🍔 Custos iniciais',
                       amount: Number(item.extraStreetCost)
                     }
                   ]
@@ -1168,6 +1172,8 @@ export default function App() {
         const bd = computeUberItemBreakdown(updatedDraft);
         return {
           ...updatedDraft,
+          fuelCost: bd.fuelCost,
+          purchaseCost: item.type === 'fruits' ? bd.fuelCost : item.purchaseCost,
           grossAmount: bd.rawGross,
           extraStreetCost: bd.streetCost,
           maintenanceReserveAmount: bd.maintenanceReserve,

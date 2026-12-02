@@ -344,41 +344,118 @@ export function computeUberItemBreakdown(item) {
       spreadMarginPct: 0,
       maintenanceReservePct: 0,
       maintenanceReserve: 0,
-      netAfterMaintSigned: 0
+      netAfterMaintSigned: 0,
+      fruitBreakdown: []
     };
   }
 
+  const hasFruitList = Array.isArray(item.fruitItems) && item.fruitItems.length > 0;
   const logs = Array.isArray(item.tankLogs) ? item.tankLogs : null;
-  const logsEarnings = logs
-    ? logs
-        .filter((l) => l.kind === 'earning')
-        .reduce((a, l) => a + Math.max(0, Number(l.amount || 0)), 0)
-    : 0;
-  const logsExpenses = logs
-    ? logs
-        .filter((l) => l.kind === 'expense')
-        .reduce((a, l) => a + Math.max(0, Number(l.amount || 0)), 0)
-    : 0;
 
-  // Suporta tanto Abastecimento (fuelCost) quanto Custo de Compra de Frutas (purchaseCost)
-  const primaryAcquisitionCost = Math.max(
-    0,
-    Number(item.purchaseCost !== undefined ? item.purchaseCost : item.fuelCost || 0)
-  );
+  let rawGross = 0;
+  let fuelCost = 0;
+  let streetCost = 0;
+  let fruitBreakdown = [];
 
-  const baseGross = logs
-    ? Math.max(0, Number(item.initialGrossAmount || 0))
-    : item.grossAmount !== undefined
-    ? Math.max(0, Number(item.grossAmount || 0))
-    : Math.max(0, Number(item.amount || 0)) + primaryAcquisitionCost;
+  if (hasFruitList) {
+    const safeLogs = logs || [];
+    const matchedLogIds = new Set();
 
-  const baseStreet = logs
-    ? Math.max(0, Number(item.initialStreetCost || 0))
-    : Math.max(0, Number(item.extraStreetCost || 0));
+    fruitBreakdown = item.fruitItems.map((f) => {
+      const fNameLower = String(f.name || '').trim().toLowerCase();
+      const matchedSales = safeLogs.filter((l) => {
+        if (l.kind !== 'earning') return false;
+        if (l.fruitId && l.fruitId === f.id) return true;
+        if (!l.fruitId && fNameLower && String(l.label || '').trim().toLowerCase() === fNameLower) {
+          return true;
+        }
+        return false;
+      });
+      matchedSales.forEach((l) => matchedLogIds.add(l.id));
 
-  const rawGross = Number((baseGross + logsEarnings).toFixed(2));
-  const fuelCost = Number(primaryAcquisitionCost.toFixed(2));
-  const streetCost = Number((baseStreet + logsExpenses).toFixed(2));
+      const boughtQty = Math.max(0, Number(f.boughtQty || 0));
+      const unit = f.unit || 'kg';
+      const cost = Number(Math.max(0, Number(f.cost || 0)).toFixed(2));
+      const unitCost = boughtQty > 0 ? Number((cost / boughtQty).toFixed(2)) : 0;
+      const soldAmount = Number(
+        (
+          Math.max(0, Number(f.initialSold || 0)) +
+          matchedSales.reduce((a, l) => a + Math.max(0, Number(l.amount || 0)), 0)
+        ).toFixed(2)
+      );
+      const soldQty = Number(
+        (
+          Math.max(0, Number(f.initialSoldQty || 0)) +
+          matchedSales.reduce((a, l) => a + Math.max(0, Number(l.qtySold || 0)), 0)
+        ).toFixed(3)
+      );
+      const remainingQty =
+        boughtQty > 0 ? Math.max(0, Number((boughtQty - soldQty).toFixed(3))) : 0;
+      const spreadSigned = Number((soldAmount - cost).toFixed(2));
+      const roi = cost > 0 && spreadSigned > 0 ? Math.round((spreadSigned / cost) * 100) : 0;
+
+      return {
+        id: f.id,
+        name: f.name,
+        boughtQty,
+        unit,
+        cost,
+        unitCost,
+        soldAmount,
+        soldQty,
+        remainingQty,
+        spreadSigned,
+        roiPct: roi
+      };
+    });
+
+    const unassignedSales = safeLogs
+      .filter((l) => l.kind === 'earning' && !matchedLogIds.has(l.id))
+      .reduce((a, l) => a + Math.max(0, Number(l.amount || 0)), 0);
+
+    const logsExpenses = safeLogs
+      .filter((l) => l.kind === 'expense')
+      .reduce((a, l) => a + Math.max(0, Number(l.amount || 0)), 0);
+
+    fuelCost = Number(fruitBreakdown.reduce((a, f) => a + f.cost, 0).toFixed(2));
+    rawGross = Number(
+      (fruitBreakdown.reduce((a, f) => a + f.soldAmount, 0) + unassignedSales).toFixed(2)
+    );
+    streetCost = Number(
+      (Math.max(0, Number(item.initialStreetCost || 0)) + logsExpenses).toFixed(2)
+    );
+  } else {
+    const logsEarnings = logs
+      ? logs
+          .filter((l) => l.kind === 'earning')
+          .reduce((a, l) => a + Math.max(0, Number(l.amount || 0)), 0)
+      : 0;
+    const logsExpenses = logs
+      ? logs
+          .filter((l) => l.kind === 'expense')
+          .reduce((a, l) => a + Math.max(0, Number(l.amount || 0)), 0)
+      : 0;
+
+    const primaryAcquisitionCost = Math.max(
+      0,
+      Number(item.purchaseCost !== undefined ? item.purchaseCost : item.fuelCost || 0)
+    );
+
+    const baseGross = logs
+      ? Math.max(0, Number(item.initialGrossAmount || 0))
+      : item.grossAmount !== undefined
+      ? Math.max(0, Number(item.grossAmount || 0))
+      : Math.max(0, Number(item.amount || 0)) + primaryAcquisitionCost;
+
+    const baseStreet = logs
+      ? Math.max(0, Number(item.initialStreetCost || 0))
+      : Math.max(0, Number(item.extraStreetCost || 0));
+
+    rawGross = Number((baseGross + logsEarnings).toFixed(2));
+    fuelCost = Number(primaryAcquisitionCost.toFixed(2));
+    streetCost = Number((baseStreet + logsExpenses).toFixed(2));
+  }
+
   const totalDirectCost = Number((fuelCost + streetCost).toFixed(2));
 
   // Lucro Livre / Spread = Total Vendido/Recebido - Custo Principal (Gasolina ou Compra Frutas) - Custos Extras (Merenda/Embalagem)
@@ -408,7 +485,8 @@ export function computeUberItemBreakdown(item) {
     spreadMarginPct,
     maintenanceReservePct,
     maintenanceReserve,
-    netAfterMaintSigned
+    netAfterMaintSigned,
+    fruitBreakdown
   };
 }
 

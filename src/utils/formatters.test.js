@@ -290,6 +290,44 @@ describe('getMonthlyExtraNetSummary', () => {
     const jointOnly = getMonthlyExtraNetSummary(state, '2026-12', 'joint');
     expect(jointOnly.totalLucroLivre).toBe(340.01);
   });
+
+  it('tracks multi-fruit Ceasa batch with kg and unit quantities, per-fruit sales, remaining stock, and total spread', () => {
+    const state = {
+      selectedMonth: '2026-12',
+      extraIncomes: [
+        {
+          id: 'ceasa-1',
+          type: 'fruits',
+          title: '🛒 Lote Ceasa — 08/12/2026',
+          date: '2026-12-08',
+          weekOfMonth: 'Semana 2',
+          owner: 'joint',
+          status: 'received',
+          fruitItems: [
+            { id: 'fr-morango', name: '🍓 Morango', boughtQty: 2, unit: 'kg', cost: 50, initialSold: 0 },
+            { id: 'fr-melancia', name: '🍉 Melancia', boughtQty: 2, unit: 'un', cost: 30, initialSold: 0 },
+            { id: 'fr-manga', name: '🥭 Manga', boughtQty: 3, unit: 'un', cost: 15, initialSold: 0 }
+          ],
+          tankLogs: [
+            { id: 's1', date: '2026-12-08', kind: 'earning', fruitId: 'fr-morango', label: '🍓 Morango', qtySold: 0.5, unit: 'kg', amount: 20 },
+            { id: 's2', date: '2026-12-09', kind: 'earning', fruitId: 'fr-morango', label: '🍓 Morango', qtySold: 1.5, unit: 'kg', amount: 60 },
+            { id: 's3', date: '2026-12-09', kind: 'earning', fruitId: 'fr-melancia', label: '🍉 Melancia', qtySold: 1, unit: 'un', amount: 25 },
+            { id: 's4', date: '2026-12-10', kind: 'earning', fruitId: 'fr-manga', label: '🥭 Manga', qtySold: 3, unit: 'un', amount: 30 },
+            { id: 'e1', date: '2026-12-08', kind: 'expense', label: '🛍️ Embalagens', amount: 5 }
+          ]
+        }
+      ],
+      weeklyExtraFuelCosts: {}
+    };
+
+    const summary = getMonthlyExtraNetSummary(state, '2026-12', 'all');
+    // Custo frutas = 50 + 30 + 15 = 95 | Embalagens = 5 -> Custo total = 100
+    // Vendas = 20 + 60 + 25 + 30 = 135 -> Lucro Livre no Spread = 35
+    expect(summary.fruitsSummary.purchaseCost).toBe(95);
+    expect(summary.fruitsSummary.extraCost).toBe(5);
+    expect(summary.fruitsSummary.totalSales).toBe(135);
+    expect(summary.fruitsSummary.lucroLivre).toBe(35);
+  });
 });
 
 describe('syncMonthIncomeAndTitheTransactions', () => {

@@ -20,12 +20,21 @@ const STORE_PLATFORMS = [
   '👗 Shein',
   '🛒 Outra Loja Virtual'
 ];
-const FRUIT_PRESETS = [
-  '🍓 Morango & Uva',
-  '🥭 Manga & Abacaxi',
-  '🍉 Melancia & Melão',
-  '🍌 Banana & Maçã',
-  '🥗 Mix de Frutas / Bandejas'
+const CEASA_FRUIT_QUICK_PICKS = [
+  { name: '🍓 Morango', unit: 'kg' },
+  { name: '🍇 Uva', unit: 'kg' },
+  { name: '🍉 Melancia', unit: 'un' },
+  { name: '🥭 Manga', unit: 'un' },
+  { name: '🍍 Abacaxi', unit: 'un' },
+  { name: '🍌 Banana', unit: 'kg' },
+  { name: '🍎 Maçã', unit: 'kg' },
+  { name: '🍈 Melão', unit: 'un' }
+];
+const FRUIT_UNITS = [
+  { id: 'kg', label: 'kg' },
+  { id: 'un', label: 'unid.' },
+  { id: 'cx', label: 'caixa' },
+  { id: 'bdj', label: 'bandeja' }
 ];
 const UBER_EXPENSE_PRESETS = [
   '🍔 Merenda / Lanche',
@@ -84,6 +93,7 @@ export default function ExtraIncomeView({
       type: 'uber', // 'uber' | 'fruits' | 'commission' | 'class'
       appPlatform: 'Uber',
       storePlatform: '🎵 TikTok Shop',
+      fruitItems: [],
       uberGrossAmount: '',
       extraStreetCost: '',
       onlineHours: '',
@@ -138,18 +148,41 @@ export default function ExtraIncomeView({
 
     const defaultTitle =
       type === 'fruits'
-        ? '🍓 Morango & Uva'
+        ? `🛒 Lote Ceasa — ${formatDateBR(startDt)}`
         : type === 'commission'
         ? 'Comissão TikTok Shop'
         : type === 'class'
         ? 'Aula Particular — '
         : '';
 
+    const defaultFruitRows =
+      type === 'fruits'
+        ? [
+            {
+              id: `fr-${Date.now()}-1`,
+              name: '🍓 Morango',
+              boughtQty: 2,
+              unit: 'kg',
+              cost: '',
+              initialSold: ''
+            },
+            {
+              id: `fr-${Date.now()}-2`,
+              name: '🍉 Melancia',
+              boughtQty: 2,
+              unit: 'un',
+              cost: '',
+              initialSold: ''
+            }
+          ]
+        : [];
+
     setForm({
       title: defaultTitle,
       type,
       appPlatform: 'Uber',
       storePlatform: '🎵 TikTok Shop',
+      fruitItems: defaultFruitRows,
       uberGrossAmount: '',
       extraStreetCost: '',
       onlineHours: '',
@@ -184,21 +217,47 @@ export default function ExtraIncomeView({
       Boolean(item.kmDriven) ||
       Boolean(item.notes);
 
+    const existingFruitRows =
+      normalizedType === 'fruits'
+        ? Array.isArray(item.fruitItems) && item.fruitItems.length > 0
+          ? item.fruitItems.map((f) => ({
+              id: f.id || `fr-${Math.random().toString(36).slice(2, 7)}`,
+              name: f.name || '',
+              boughtQty: f.boughtQty ?? '',
+              unit: f.unit || 'kg',
+              cost: f.cost ?? '',
+              initialSold: f.initialSold ?? '',
+              initialSoldQty: f.initialSoldQty ?? 0
+            }))
+          : [
+              {
+                id: `fr-${item.id}-1`,
+                name: item.title || '🍓 Fruta',
+                boughtQty: 1,
+                unit: 'kg',
+                cost: bd.fuelCost || '',
+                initialSold: hasLogs ? '' : bd.rawGross || ''
+              }
+            ]
+        : [];
+
     setShowUberAdvanced(hasAdvanced);
     setForm({
       title: item.title || '',
       type: normalizedType,
       appPlatform: item.appPlatform || 'Uber',
       storePlatform: item.storePlatform || item.studentOrClient || '🎵 TikTok Shop',
-      uberGrossAmount: isBatchType
-        ? hasLogs
-          ? ''
-          : bd.rawGross > 0
-          ? bd.rawGross
-          : ''
-        : normalizedType === 'commission'
-        ? bd.rawGross || ''
-        : '',
+      fruitItems: existingFruitRows,
+      uberGrossAmount:
+        normalizedType === 'uber'
+          ? hasLogs
+            ? ''
+            : bd.rawGross > 0
+            ? bd.rawGross
+            : ''
+          : normalizedType === 'commission'
+          ? bd.rawGross || ''
+          : '',
       extraStreetCost: isBatchType
         ? hasLogs
           ? ''
@@ -435,7 +494,7 @@ export default function ExtraIncomeView({
 
   // Cálculos ao vivo no Modal para qualquer tipo ('uber' | 'fruits' | 'commission' | 'class')
   const modalPreview = useMemo(() => {
-    const fuelOrPurchase = Math.max(0, Number(form.fuelCost) || 0);
+    let fuelOrPurchase = Math.max(0, Number(form.fuelCost) || 0);
     const typedStreet = Math.max(0, Number(form.extraStreetCost) || 0);
 
     let gross = 0;
@@ -446,8 +505,26 @@ export default function ExtraIncomeView({
       street = 0;
     } else if (form.type === 'commission') {
       gross = Math.max(0, Number(form.uberGrossAmount) || 0);
+    } else if (form.type === 'fruits') {
+      const existingLogs = Array.isArray(form.existingTankLogs) ? form.existingTankLogs : null;
+      const logsEarn = existingLogs
+        ? existingLogs.filter((l) => l.kind === 'earning').reduce((a, l) => a + Number(l.amount || 0), 0)
+        : 0;
+      const logsExp = existingLogs
+        ? existingLogs.filter((l) => l.kind === 'expense').reduce((a, l) => a + Number(l.amount || 0), 0)
+        : 0;
+      const rows = Array.isArray(form.fruitItems) ? form.fruitItems : [];
+      fuelOrPurchase = Number(
+        rows.reduce((a, r) => a + Math.max(0, Number(r.cost || 0)), 0).toFixed(2)
+      );
+      const rowsInitialSold = rows.reduce(
+        (a, r) => a + Math.max(0, Number(r.initialSold || 0)),
+        0
+      );
+      gross = Number((rowsInitialSold + logsEarn).toFixed(2));
+      street = Number((logsExp + typedStreet).toFixed(2));
     } else {
-      // 'uber' ou 'fruits'
+      // 'uber'
       const existingLogs = Array.isArray(form.existingTankLogs) ? form.existingTankLogs : null;
       const logsEarn = existingLogs
         ? existingLogs.filter((l) => l.kind === 'earning').reduce((a, l) => a + Number(l.amount || 0), 0)
@@ -509,10 +586,27 @@ export default function ExtraIncomeView({
     // 1. UBER OU VENDA DE FRUTAS (MODELO DE LOTE / DIÁRIO)
     if (form.type === 'uber' || form.type === 'fruits') {
       const isFruits = form.type === 'fruits';
-      if (modalPreview.fuel <= 0 && modalPreview.gross <= 0 && modalPreview.street <= 0) return;
+      const cleanedFruitItems = isFruits
+        ? (form.fruitItems || [])
+            .filter((f) => (f.name || '').trim() || Number(f.cost) > 0 || Number(f.initialSold) > 0)
+            .map((f, idx) => ({
+              id: f.id || `fr-${Date.now()}-${idx}`,
+              name: (f.name || '').trim() || `Fruta ${idx + 1}`,
+              boughtQty: Math.max(0, Number(f.boughtQty) || 0),
+              unit: f.unit || 'kg',
+              cost: Number(Math.max(0, Number(f.cost) || 0).toFixed(2)),
+              initialSold: Number(Math.max(0, Number(f.initialSold) || 0).toFixed(2)),
+              initialSoldQty: Math.max(0, Number(f.initialSoldQty) || 0)
+            }))
+        : undefined;
+
+      if (isFruits && (!cleanedFruitItems || cleanedFruitItems.length === 0)) return;
+      if (!isFruits && modalPreview.fuel <= 0 && modalPreview.gross <= 0 && modalPreview.street <= 0) {
+        return;
+      }
 
       const baseLogs = Array.isArray(form.existingTankLogs) ? [...form.existingTankLogs] : [];
-      const typedGross = Math.max(0, Number(form.uberGrossAmount) || 0);
+      const typedGross = !isFruits ? Math.max(0, Number(form.uberGrossAmount) || 0) : 0;
       const typedStreet = Math.max(0, Number(form.extraStreetCost) || 0);
 
       if (typedGross > 0) {
@@ -520,7 +614,7 @@ export default function ExtraIncomeView({
           id: `tlog-earn-${Date.now()}`,
           date: form.date,
           kind: 'earning',
-          label: isFruits ? '🍓 Venda de Frutas' : `💰 Ganhos ${form.appPlatform || 'Uber'}`,
+          label: `💰 Ganhos ${form.appPlatform || 'Uber'}`,
           amount: typedGross
         });
       }
@@ -529,7 +623,7 @@ export default function ExtraIncomeView({
           id: `tlog-exp-${Date.now() + 1}`,
           date: form.date,
           kind: 'expense',
-          label: isFruits ? '🛍️ Embalagens / Entrega' : '🍔 Merenda / Rua',
+          label: isFruits ? '🛍️ Embalagens / Ida Ceasa' : '🍔 Merenda / Rua',
           amount: typedStreet
         });
       }
@@ -542,14 +636,17 @@ export default function ExtraIncomeView({
       const autoTitle =
         form.title.trim() ||
         (isFruits
-          ? `Lote de Frutas — ${formatDateBR(form.date)}`
+          ? `🛒 Lote Ceasa — ${formatDateBR(form.date)}`
           : `Tanque ${form.appPlatform || 'Uber'} — ${formatDateBR(form.date)}`);
 
       const draftItem = {
         ...form,
         title: autoTitle,
         weekOfMonth: autoWeek,
-        studentOrClient: isFruits ? 'Venda de Frutas (Spread)' : form.appPlatform || 'Uber',
+        studentOrClient: isFruits
+          ? cleanedFruitItems.map((f) => f.name).join(', ')
+          : form.appPlatform || 'Uber',
+        fruitItems: cleanedFruitItems,
         initialGrossAmount: 0,
         initialStreetCost: 0,
         tankLogs: baseLogs,
@@ -565,6 +662,8 @@ export default function ExtraIncomeView({
       const bd = computeUberItemBreakdown(draftItem);
       const finalPayload = {
         ...draftItem,
+        fuelCost: bd.fuelCost,
+        purchaseCost: isFruits ? bd.fuelCost : undefined,
         grossAmount: bd.rawGross,
         extraStreetCost: bd.streetCost,
         maintenanceReserveAmount: bd.maintenanceReserve,
@@ -655,18 +754,29 @@ export default function ExtraIncomeView({
     setEditingId(null);
   };
 
-  const handleOpenQuickBatchBar = (item, kind) => {
+  const handleOpenQuickBatchBar = (item, kind, preselectedFruit = null) => {
     const isFruits = item.type === 'fruits';
+    const firstFruit =
+      preselectedFruit ||
+      (isFruits && Array.isArray(item.fruitItems) && item.fruitItems.length > 0
+        ? item.fruitItems[0]
+        : null);
+
     setQuickBatchAction({
       itemId: item.id,
       itemType: item.type,
       kind,
+      fruitId: kind === 'earning' && firstFruit ? firstFruit.id : null,
+      unit: kind === 'earning' && firstFruit ? firstFruit.unit || 'kg' : '',
+      qtySold: '',
       date: getSmartDefaultDate(),
       label:
         kind === 'expense'
           ? isFruits
             ? '🛍️ Embalagens / Potes'
             : '🍔 Merenda / Lanche'
+          : firstFruit
+          ? firstFruit.name
           : isFruits
           ? '🍓 Venda de Frutas'
           : `💰 Corridas ${item.appPlatform || 'Uber'}`,
@@ -681,6 +791,9 @@ export default function ExtraIncomeView({
       onAddUberTankLog(quickBatchAction.itemId, {
         date: quickBatchAction.date,
         kind: quickBatchAction.kind,
+        fruitId: quickBatchAction.fruitId || null,
+        qtySold: Number(quickBatchAction.qtySold) > 0 ? Number(quickBatchAction.qtySold) : 0,
+        unit: quickBatchAction.unit || '',
         label: quickBatchAction.label,
         amount: Number(quickBatchAction.amount)
       });
@@ -848,6 +961,97 @@ export default function ExtraIncomeView({
           </div>
         </div>
 
+        {/* TABELA DETALHADA POR FRUTA DENTRO DO LOTE DA CEASA */}
+        {isFruits && Array.isArray(split.fruitBreakdown) && split.fruitBreakdown.length > 0 && (
+          <div
+            style={{
+              marginTop: '10px',
+              borderRadius: '10px',
+              overflowX: 'auto',
+              border: '1px solid var(--border-color)',
+              background: 'var(--bg-card)'
+            }}
+          >
+            <table className="data-table" style={{ margin: 0, fontSize: '12.5px' }}>
+              <thead>
+                <tr>
+                  <th style={{ padding: '7px 10px' }}>Fruta do Lote</th>
+                  <th className="text-center" style={{ padding: '7px 10px' }}>
+                    Quantidade / Estoque
+                  </th>
+                  <th className="text-center" style={{ padding: '7px 10px' }}>
+                    Valor Gasto
+                  </th>
+                  <th className="text-center" style={{ padding: '7px 10px' }}>
+                    Arrecadado (Vendas)
+                  </th>
+                  <th className="text-center" style={{ padding: '7px 10px' }}>
+                    Saldo / Spread
+                  </th>
+                  <th className="text-center" style={{ padding: '7px 10px' }}>
+                    Lançar
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {split.fruitBreakdown.map((fr) => (
+                  <tr key={fr.id}>
+                    <td style={{ padding: '7px 10px' }}>
+                      <strong>{fr.name}</strong>
+                      {fr.unitCost > 0 && (
+                        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                          Custo base: {formatCurrency(fr.unitCost)}/{fr.unit}
+                        </div>
+                      )}
+                    </td>
+                    <td className="text-center" style={{ padding: '7px 10px' }}>
+                      {fr.boughtQty > 0 ? (
+                        <div>
+                          <strong>
+                            {fr.boughtQty} {fr.unit}
+                          </strong>
+                          {fr.soldQty > 0 && (
+                            <div style={{ fontSize: '11px', color: 'var(--primary)', fontWeight: 600 }}>
+                              Vendido: {fr.soldQty} {fr.unit} · Restam {fr.remainingQty} {fr.unit}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <span style={{ color: 'var(--text-muted)' }}>-</span>
+                      )}
+                    </td>
+                    <td className="text-center font-mono-val text-amber" style={{ padding: '7px 10px' }}>
+                      - {formatCurrency(fr.cost)}
+                    </td>
+                    <td className="text-center font-mono-val text-emerald" style={{ padding: '7px 10px' }}>
+                      <strong>+ {formatCurrency(fr.soldAmount)}</strong>
+                    </td>
+                    <td className="text-center font-mono-val" style={{ padding: '7px 10px' }}>
+                      <strong className={fr.spreadSigned < 0 ? 'text-amber' : 'text-emerald'}>
+                        {fr.spreadSigned < 0
+                          ? `Falta ${formatCurrency(Math.abs(fr.spreadSigned))}`
+                          : `+ ${formatCurrency(fr.spreadSigned)}${
+                              fr.roiPct > 0 ? ` (+${fr.roiPct}%)` : ''
+                            }`}
+                      </strong>
+                    </td>
+                    <td className="text-center" style={{ padding: '7px 10px' }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-soft"
+                        style={{ padding: '3px 9px', fontSize: '11.5px' }}
+                        onClick={() => handleOpenQuickBatchBar(batch, 'earning', fr)}
+                      >
+                        + Vendi
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
         {/* DIVISÃO SOBRE O LUCRO LIVRE / SPREAD */}
         {split.lucroLivre > 0 && (
           <div
@@ -894,6 +1098,37 @@ export default function ExtraIncomeView({
               border: '1.5px solid var(--primary)'
             }}
           >
+            {/* SELETOR DE FRUTA QUANDO FOR LANÇAR VENDA EM LOTE MULTI-FRUTAS */}
+            {isFruits &&
+              quickBatchAction.kind === 'earning' &&
+              Array.isArray(batch.fruitItems) &&
+              batch.fruitItems.length > 0 && (
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '8px', alignItems: 'center' }}>
+                  <small style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Qual fruta vendeu?</small>
+                  {batch.fruitItems.map((fr) => {
+                    const selected = quickBatchAction.fruitId === fr.id;
+                    return (
+                      <button
+                        key={fr.id}
+                        type="button"
+                        className={`btn btn-sm ${selected ? 'btn-primary' : 'btn-outline'}`}
+                        style={{ padding: '3px 10px', fontSize: '12px' }}
+                        onClick={() =>
+                          setQuickBatchAction((prev) => ({
+                            ...prev,
+                            fruitId: fr.id,
+                            unit: fr.unit || 'kg',
+                            label: fr.name
+                          }))
+                        }
+                      >
+                        {fr.name} ({fr.unit || 'kg'})
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
             {quickBatchAction.kind === 'expense' && (
               <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '8px' }}>
                 {presets.map((preset) => (
@@ -917,7 +1152,10 @@ export default function ExtraIncomeView({
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: '135px 1fr 130px auto',
+                gridTemplateColumns:
+                  isFruits && quickBatchAction.kind === 'earning'
+                    ? '125px 1fr 110px 125px auto'
+                    : '135px 1fr 130px auto',
                 gap: '8px',
                 alignItems: 'end'
               }}
@@ -943,7 +1181,7 @@ export default function ExtraIncomeView({
                   {quickBatchAction.kind === 'expense'
                     ? 'Qual foi o custo?'
                     : isFruits
-                    ? 'Cliente / Fruta vendida (opcional)'
+                    ? 'Fruta / Cliente'
                     : 'Descrição (opcional)'}
                 </label>
                 <input
@@ -956,6 +1194,26 @@ export default function ExtraIncomeView({
                   style={{ padding: '6px 8px', fontSize: '12.5px' }}
                 />
               </div>
+
+              {isFruits && quickBatchAction.kind === 'earning' && (
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label htmlFor={`qlog-qty-${batch.id}`} style={{ fontSize: '11px' }}>
+                    Qtd ({quickBatchAction.unit || 'kg'})
+                  </label>
+                  <input
+                    id={`qlog-qty-${batch.id}`}
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="Opc."
+                    value={quickBatchAction.qtySold || ''}
+                    onChange={(e) =>
+                      setQuickBatchAction((prev) => ({ ...prev, qtySold: e.target.value }))
+                    }
+                    style={{ padding: '6px 8px', fontSize: '12.5px' }}
+                  />
+                </div>
+              )}
 
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label htmlFor={`qlog-amt-${batch.id}`} style={{ fontSize: '11px' }}>
@@ -1009,7 +1267,10 @@ export default function ExtraIncomeView({
                 <small style={{ color: 'var(--text-muted)' }}>
                   {formatDateBR(lg.date).slice(0, 5)}
                 </small>
-                <span>{lg.label}</span>
+                <span>
+                  {lg.label}
+                  {Number(lg.qtySold) > 0 ? ` (${lg.qtySold}${lg.unit || ''})` : ''}
+                </span>
                 <strong className={lg.kind === 'expense' ? 'text-amber' : 'text-emerald'}>
                   {lg.kind === 'expense' ? '-' : '+'}
                   {formatCurrency(lg.amount)}
@@ -1412,7 +1673,7 @@ export default function ExtraIncomeView({
                 className="btn btn-primary"
                 onClick={() => openModalWithType('fruits')}
               >
-                <i className="fa-solid fa-plus"></i> + Nova Compra de Frutas
+                <i className="fa-solid fa-basket-shopping"></i> Nova Compra / Lote Ceasa
               </button>
             </div>
 
@@ -2109,39 +2370,25 @@ export default function ExtraIncomeView({
               )}
 
               {/* =================================================
-                  FORM 1: VENDA DE FRUTAS (SPREAD)
+                  FORM 1: LOTE DA CEASA MULTI-FRUTAS (SPREAD POR FRUTA + QUANTIDADE KG/UN)
                  ================================================= */}
               {form.type === 'fruits' && (
                 <>
-                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '10px' }}>
-                    {FRUIT_PRESETS.map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        className={`btn btn-sm ${form.title === preset ? 'btn-primary' : 'btn-outline'}`}
-                        style={{ padding: '3px 9px', fontSize: '11.5px' }}
-                        onClick={() => setForm((prev) => ({ ...prev, title: preset }))}
-                      >
-                        {preset}
-                      </button>
-                    ))}
-                  </div>
-
                   <div className="form-grid-2">
                     <div className="form-group">
-                      <label htmlFor="ext-fruit-title">Quais Frutas / Identificação do Lote *</label>
+                      <label htmlFor="ext-fruit-title">Identificação do Lote / Compra *</label>
                       <input
                         id="ext-fruit-title"
                         type="text"
                         required
-                        placeholder="Ex: Morango, Uva Verde, Manga..."
+                        placeholder="Ex: Compra Ceasa Terça-feira"
                         value={form.title}
                         onChange={(e) => setForm({ ...form, title: e.target.value })}
                       />
                     </div>
 
                     <div className="form-group">
-                      <label htmlFor="ext-date">Data da Compra *</label>
+                      <label htmlFor="ext-date">Data da Ida à Ceasa *</label>
                       <input
                         id="ext-date"
                         type="date"
@@ -2152,48 +2399,230 @@ export default function ExtraIncomeView({
                           setForm((prev) => ({
                             ...prev,
                             date: nextDt,
-                            weekOfMonth: getAutoWeekOfMonth(nextDt)
+                            weekOfMonth: getAutoWeekOfMonth(nextDt),
+                            title:
+                              !prev.title || prev.title.startsWith('🛒 Lote Ceasa —')
+                                ? `🛒 Lote Ceasa — ${formatDateBR(nextDt)}`
+                                : prev.title
                           }));
                         }}
                       />
                     </div>
                   </div>
 
+                  {/* ATALHOS DE 1 CLIQUE PARA ADICIONAR FRUTAS AO LOTE */}
                   <div className="installment-plan-box">
-                    <div className="form-grid-3">
-                      <div className="form-group" style={{ marginBottom: 0 }}>
-                        <label htmlFor="ext-fruit-cost">Quanto Pagamos nas Frutas (R$) *</label>
-                        <CurrencyInput
-                          id="ext-fruit-cost"
-                          required={modalPreview.gross <= 0}
-                          placeholder="Ex: 200,00"
-                          value={form.fuelCost}
-                          onChange={(e) => setForm({ ...form, fuelCost: e.target.value })}
-                        />
+                    <div style={{ marginBottom: '10px' }}>
+                      <small style={{ display: 'block', fontWeight: 700, marginBottom: '6px', color: 'var(--text-secondary)' }}>
+                        Toque para adicionar frutas compradas neste lote:
+                      </small>
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        {CEASA_FRUIT_QUICK_PICKS.map((pick) => (
+                          <button
+                            key={pick.name}
+                            type="button"
+                            className="btn btn-sm btn-outline"
+                            style={{ padding: '4px 9px', fontSize: '11.5px' }}
+                            onClick={() =>
+                              setForm((prev) => ({
+                                ...prev,
+                                fruitItems: [
+                                  ...(prev.fruitItems || []),
+                                  {
+                                    id: `fr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                    name: pick.name,
+                                    boughtQty: 1,
+                                    unit: pick.unit,
+                                    cost: '',
+                                    initialSold: ''
+                                  }
+                                ]
+                              }))
+                            }
+                          >
+                            + {pick.name} ({pick.unit})
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-soft"
+                          style={{ padding: '4px 9px', fontSize: '11.5px' }}
+                          onClick={() =>
+                            setForm((prev) => ({
+                              ...prev,
+                              fruitItems: [
+                                ...(prev.fruitItems || []),
+                                {
+                                  id: `fr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                  name: '',
+                                  boughtQty: 1,
+                                  unit: 'kg',
+                                  cost: '',
+                                  initialSold: ''
+                                }
+                              ]
+                            }))
+                          }
+                        >
+                          + Outra Fruta
+                        </button>
                       </div>
+                    </div>
 
+                    {/* LISTA DE FRUTAS DO LOTE COM QTD (KG / UN), CUSTO GASTO E JÁ VENDIDO */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      {(form.fruitItems || []).map((row, idx) => {
+                        const qtyNum = Math.max(0, Number(row.boughtQty) || 0);
+                        const costNum = Math.max(0, Number(row.cost) || 0);
+                        const unitCostCalc = qtyNum > 0 && costNum > 0 ? costNum / qtyNum : 0;
+
+                        const updateRow = (patch) => {
+                          setForm((prev) => ({
+                            ...prev,
+                            fruitItems: (prev.fruitItems || []).map((r, i) =>
+                              i === idx ? { ...r, ...patch } : r
+                            )
+                          }));
+                        };
+
+                        return (
+                          <div
+                            key={row.id || idx}
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: '1.35fr 80px 82px 1fr 1fr auto',
+                              gap: '6px',
+                              alignItems: 'end',
+                              padding: '8px',
+                              borderRadius: '8px',
+                              background: 'var(--bg-card)',
+                              border: '1px solid var(--border-color)'
+                            }}
+                          >
+                            <div className="form-group" style={{ marginBottom: 0 }}>
+                              <label htmlFor={`fr-name-${idx}`} style={{ fontSize: '11px' }}>
+                                Fruta *
+                              </label>
+                              <input
+                                id={`fr-name-${idx}`}
+                                type="text"
+                                required
+                                placeholder="Ex: Morango"
+                                value={row.name}
+                                onChange={(e) => updateRow({ name: e.target.value })}
+                                style={{ padding: '6px 8px', fontSize: '12.5px' }}
+                              />
+                            </div>
+
+                            <div className="form-group" style={{ marginBottom: 0 }}>
+                              <label htmlFor={`fr-qty-${idx}`} style={{ fontSize: '11px' }}>
+                                Qtd *
+                              </label>
+                              <input
+                                id={`fr-qty-${idx}`}
+                                type="number"
+                                step="any"
+                                min="0"
+                                placeholder="2"
+                                value={row.boughtQty}
+                                onChange={(e) => updateRow({ boughtQty: e.target.value })}
+                                style={{ padding: '6px 8px', fontSize: '12.5px' }}
+                              />
+                            </div>
+
+                            <div className="form-group" style={{ marginBottom: 0 }}>
+                              <label htmlFor={`fr-unit-${idx}`} style={{ fontSize: '11px' }}>
+                                Tipo
+                              </label>
+                              <select
+                                id={`fr-unit-${idx}`}
+                                value={row.unit || 'kg'}
+                                onChange={(e) => updateRow({ unit: e.target.value })}
+                                style={{ padding: '6px 6px', fontSize: '12.5px' }}
+                              >
+                                {FRUIT_UNITS.map((u) => (
+                                  <option key={u.id} value={u.id}>
+                                    {u.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div className="form-group" style={{ marginBottom: 0 }}>
+                              <label htmlFor={`fr-cost-${idx}`} style={{ fontSize: '11px' }}>
+                                Gasto (R$) *
+                              </label>
+                              <CurrencyInput
+                                id={`fr-cost-${idx}`}
+                                placeholder="50,00"
+                                value={row.cost}
+                                onChange={(e) => updateRow({ cost: e.target.value })}
+                                style={{ padding: '6px 8px', fontSize: '12.5px' }}
+                              />
+                              {unitCostCalc > 0 && (
+                                <small style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block' }}>
+                                  {formatCurrency(unitCostCalc)}/{row.unit || 'kg'}
+                                </small>
+                              )}
+                            </div>
+
+                            <div className="form-group" style={{ marginBottom: 0 }}>
+                              <label htmlFor={`fr-sold-${idx}`} style={{ fontSize: '11px' }}>
+                                Já Vendido (R$)
+                              </label>
+                              <CurrencyInput
+                                id={`fr-sold-${idx}`}
+                                placeholder="0,00"
+                                value={row.initialSold}
+                                onChange={(e) => updateRow({ initialSold: e.target.value })}
+                                style={{ padding: '6px 8px', fontSize: '12.5px' }}
+                              />
+                            </div>
+
+                            {(form.fruitItems || []).length > 1 && (
+                              <button
+                                type="button"
+                                className="icon-btn danger"
+                                title="Remover fruta do lote"
+                                onClick={() =>
+                                  setForm((prev) => ({
+                                    ...prev,
+                                    fruitItems: prev.fruitItems.filter((_, i) => i !== idx)
+                                  }))
+                                }
+                              >
+                                <i className="fa-solid fa-trash"></i>
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="form-grid-2" style={{ marginTop: '10px' }}>
                       <div className="form-group" style={{ marginBottom: 0 }}>
-                        <label htmlFor="ext-fruit-sales">
-                          {editingId && Array.isArray(form.existingTankLogs) && form.existingTankLogs.length > 0
-                            ? 'Somar Nova Venda (R$)'
-                            : 'Quanto Já Vendemos (R$)'}
+                        <label htmlFor="ext-fruit-extra">
+                          Embalagens / Saquinhos / Ida à Ceasa (R$)
                         </label>
                         <CurrencyInput
-                          id="ext-fruit-sales"
-                          placeholder="Opcional agora (some aos poucos!)"
-                          value={form.uberGrossAmount}
-                          onChange={(e) => setForm({ ...form, uberGrossAmount: e.target.value })}
-                        />
-                      </div>
-
-                      <div className="form-group" style={{ marginBottom: 0 }}>
-                        <label htmlFor="ext-fruit-extra">Embalagens / Entrega (R$)</label>
-                        <CurrencyInput
                           id="ext-fruit-extra"
-                          placeholder="0,00"
+                          placeholder="0,00 (opcional)"
                           value={form.extraStreetCost}
                           onChange={(e) => setForm({ ...form, extraStreetCost: e.target.value })}
                         />
+                      </div>
+
+                      <div className="form-group" style={{ marginBottom: 0 }}>
+                        <label htmlFor="ext-owner-fruits">De quem é esse lote?</label>
+                        <select
+                          id="ext-owner-fruits"
+                          value={form.owner}
+                          onChange={(e) => setForm({ ...form, owner: e.target.value })}
+                        >
+                          <option value="joint">🏠 Casal (Conjunto 50/50)</option>
+                          <option value="partner1">👤 {couple.partner1Name}</option>
+                          <option value="partner2">👤 {couple.partner2Name}</option>
+                        </select>
                       </div>
                     </div>
 
@@ -2208,8 +2637,8 @@ export default function ExtraIncomeView({
                       }}
                     >
                       <span style={{ color: 'var(--text-muted)' }}>
-                        Vendas: <strong>{formatCurrency(modalPreview.gross)}</strong> − Custo Total:{' '}
-                        <strong>{formatCurrency(modalPreview.totalCost)}</strong>
+                        Total Comprado: <strong>{formatCurrency(modalPreview.totalCost)}</strong> ·
+                        Já Arrecadado: <strong>{formatCurrency(modalPreview.gross)}</strong>
                       </span>
                       <strong
                         className={modalPreview.lucroLivreSigned < 0 ? 'text-amber' : 'text-emerald'}
@@ -2220,32 +2649,6 @@ export default function ExtraIncomeView({
                               modalPreview.roiPct > 0 ? ` (+${modalPreview.roiPct}%)` : ''
                             }`}
                       </strong>
-                    </div>
-                  </div>
-
-                  <div className="form-grid-2" style={{ marginTop: '10px' }}>
-                    <div className="form-group">
-                      <label htmlFor="ext-owner-fruits">De quem é essa venda?</label>
-                      <select
-                        id="ext-owner-fruits"
-                        value={form.owner}
-                        onChange={(e) => setForm({ ...form, owner: e.target.value })}
-                      >
-                        <option value="joint">🏠 Casal (Conjunto 50/50)</option>
-                        <option value="partner1">👤 {couple.partner1Name}</option>
-                        <option value="partner2">👤 {couple.partner2Name}</option>
-                      </select>
-                    </div>
-
-                    <div className="form-group">
-                      <label htmlFor="ext-notes-fruits">Observações</label>
-                      <input
-                        id="ext-notes-fruits"
-                        type="text"
-                        placeholder="Opcional: fornecedor, quantidade de caixas..."
-                        value={form.notes}
-                        onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                      />
                     </div>
                   </div>
                 </>
