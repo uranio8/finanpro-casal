@@ -125,103 +125,65 @@ describe('getMonthlyExtraNetSummary', () => {
     expect(summary.byWeek['Semana 1'].fuelCarryOver).toBe(80);
   });
 
-  it('handles Uber 4-day tank cycles, street costs, maintenance reserve, and separate refuel entries across weeks', () => {
+  it('calculates Tithe, Offering, and Maintenance Reserve ALL strictly on Lucro Livre (Gross - Fuel - Street/Merenda)', () => {
     const state = {
+      selectedMonth: '2026-12',
+      couple: {
+        partner1Name: 'Wesley',
+        partner2Name: 'Beatriz',
+        partner1Income: 0,
+        partner2Income: 0,
+        titheEnabled: true,
+        tithePercent: 10,
+        partner1OfferingPercent: 5,
+        partner2OfferingPercent: 5,
+        donationAmount: 0,
+        includeExtraInTithe: true
+      },
       extraIncomes: [
-        // Ciclo de 4 dias fechado
         {
-          id: 'u1',
+          id: 'tank-1',
           type: 'uber',
-          uberEntryMode: 'cycle',
-          appPlatform: 'Uber + 99',
-          date: '2026-12-02',
+          appPlatform: 'Uber',
+          date: '2026-12-05',
           weekOfMonth: 'Semana 1',
-          daysCount: 4,
-          grossAmount: 600,
           fuelCost: 150,
-          extraStreetCost: 20,
           maintenanceReservePct: 10,
-          maintenanceReserveAmount: 43, // 10% of (600 - 150 - 20 = 430)
-          onlineHours: 16,
-          tripsCount: 34,
-          kmDriven: 250,
-          amount: 387,
-          owner: 'partner1',
-          status: 'received',
-          applyTitheAndOffering: true
-        },
-        // Abastecimento avulso na sexta-feira da Semana 2 (R$ 200 p/ 4 dias) com ganho menor no 1º dia
-        {
-          id: 'u2',
-          type: 'uber',
-          uberEntryMode: 'fuel_only',
-          appPlatform: 'Uber',
-          date: '2026-12-11',
-          weekOfMonth: 'Semana 2',
-          daysCount: 4,
-          grossAmount: 0,
-          fuelCost: 200,
-          amount: -200,
-          owner: 'partner1',
-          status: 'received',
-          applyTitheAndOffering: true
-        },
-        // Corridas avulsas na Semana 2 (R$ 120) e Semana 3 (R$ 330) usando aquele mesmo tanque de R$ 200
-        {
-          id: 'u3',
-          type: 'uber',
-          uberEntryMode: 'daily',
-          appPlatform: 'Uber',
-          date: '2026-12-12',
-          weekOfMonth: 'Semana 2',
-          daysCount: 1,
-          grossAmount: 120,
-          fuelCost: 0,
-          onlineHours: 4,
-          kmDriven: 50,
-          amount: 120,
-          owner: 'partner1',
-          status: 'received',
-          applyTitheAndOffering: true
-        },
-        {
-          id: 'u4',
-          type: 'uber',
-          uberEntryMode: 'daily',
-          appPlatform: 'Uber',
-          date: '2026-12-15',
-          weekOfMonth: 'Semana 3',
-          daysCount: 2,
-          grossAmount: 330,
-          fuelCost: 0,
-          onlineHours: 10,
-          kmDriven: 150,
-          amount: 330,
+          tankLogs: [
+            { id: 'l1', date: '2026-12-05', kind: 'expense', label: '🍔 Merenda', amount: 30 },
+            { id: 'l2', date: '2026-12-06', kind: 'expense', label: '💧 Água e Lanche', amount: 20 },
+            { id: 'l3', date: '2026-12-08', kind: 'earning', label: '💰 Corridas Uber', amount: 500 }
+          ],
           owner: 'partner1',
           status: 'received',
           applyTitheAndOffering: true
         }
       ],
-      weeklyExtraFuelCosts: {}
+      weeklyExtraFuelCosts: {},
+      transactions: []
     };
 
     const summary = getMonthlyExtraNetSummary(state, '2026-12');
-    // Total Uber Gross = 600 + 0 + 120 + 330 = 1050
-    // Total Uber Fuel = 150 + 200 = 350 | Street = 20 | Operational Net = 1050 - 350 - 20 = 680
-    // Maintenance Reserve = 43 | Free Net = 680 - 43 = 637
-    expect(summary.uberSummary.gross).toBe(1050);
-    expect(summary.uberSummary.fuel).toBe(350);
-    expect(summary.uberSummary.streetCost).toBe(20);
-    expect(summary.uberSummary.operationalNet).toBe(680);
-    expect(summary.uberSummary.maintenanceReserve).toBe(43);
-    expect(summary.uberSummary.freeNet).toBe(637);
-    expect(summary.uberSummary.daysDriven).toBe(7); // 4 + 1 + 2 (fuel_only doesn't double count days)
-    expect(summary.uberSummary.totalHours).toBe(30);
-    expect(summary.uberSummary.totalKm).toBe(450);
-    expect(summary.totalNet).toBe(637);
-    // Semana 2 had 120 gross and 200 fuel -> 80 carryover automatically absorbed in monthly total!
-    expect(summary.byWeek['Semana 2'].net).toBe(0);
-    expect(summary.byWeek['Semana 2'].fuelCarryOver).toBe(80);
+    // Recebido = 500 | Abastecimento = 150 | Merendas = 50 -> Lucro Livre = 300!
+    expect(summary.uberSummary.gross).toBe(500);
+    expect(summary.uberSummary.fuel).toBe(150);
+    expect(summary.uberSummary.streetCost).toBe(50);
+    expect(summary.uberSummary.lucroLivre).toBe(300);
+    expect(summary.totalLucroLivre).toBe(300);
+
+    // Base do Dízimo + Oferta = EXATAMENTE o Lucro Livre (300), não reduzida pela manutenção!
+    expect(summary.p1TitheableNet).toBe(300);
+    // Reserva de Manutenção (10% sobre o Lucro Livre 300) = 30
+    expect(summary.uberSummary.maintenanceReserve).toBe(30);
+    // Valor líquido enviado ao orçamento doméstico após reservar 30 da manutenção = 270
+    expect(summary.totalNet).toBe(270);
+
+    // Verifica lançamento automático de Dízimo (10% = 30) + Oferta (5% = 15) = 45 sobre R$ 300!
+    const txs = syncMonthIncomeAndTitheTransactions(state, '2026-12');
+    const p1Diz = txs.find((t) => t.category === 'dizimo' && t.owner === 'partner1');
+    expect(p1Diz).toBeDefined();
+    expect(p1Diz.amount).toBe(45);
+    // Sobra limpa final = 270 - 45 = 225 (300 - 30 Dízimo - 15 Oferta - 30 Manutenção)
   });
 
   it('splits multi-day tank fuel proportionally across month boundary without losing cents', () => {

@@ -9,6 +9,7 @@ import {
   getEffectiveMonthIncome,
   buildSafeDueDate,
   computeCardInvoiceDueDate,
+  computeUberItemBreakdown,
   generateInstallmentSchedule,
   getCategories,
   isAutoSalaryTransaction,
@@ -1106,6 +1107,139 @@ export default function App() {
       return { ...prev, savedStudents: nextStudents };
     });
     showToast(`Aluno "${name}" salvo para lançamentos rápidos! 🎓`);
+  };
+
+  const handleAddUberTankLog = (tankId, logEntry) => {
+    if (!tankId || !logEntry || Number(logEntry.amount) <= 0) return;
+    const nowIso = new Date().toISOString();
+    const cleanLog = {
+      id: `tlog-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      date: logEntry.date || `${state.selectedMonth}-05`,
+      kind: logEntry.kind === 'expense' ? 'expense' : 'earning',
+      label:
+        (logEntry.label || '').trim() ||
+        (logEntry.kind === 'expense' ? '🍔 Merenda / Rua' : '💰 Corridas Uber'),
+      amount: Number(Number(logEntry.amount).toFixed(2))
+    };
+
+    setState((prev) => {
+      const targetItem = (prev.extraIncomes || []).find((i) => i.id === tankId);
+      if (!targetItem) return prev;
+      const targetYm = targetItem.date ? targetItem.date.slice(0, 7) : prev.selectedMonth;
+
+      const nextExtraIncomes = (prev.extraIncomes || []).map((item) => {
+        if (item.id !== tankId) return item;
+        const existingLogs = Array.isArray(item.tankLogs)
+          ? item.tankLogs
+          : [
+              ...(Number(item.grossAmount || 0) > 0
+                ? [
+                    {
+                      id: `tlog-init-earn-${item.id}`,
+                      date: item.date,
+                      kind: 'earning',
+                      label: '💰 Ganhos iniciais',
+                      amount: Number(item.grossAmount)
+                    }
+                  ]
+                : []),
+              ...(Number(item.extraStreetCost || 0) > 0
+                ? [
+                    {
+                      id: `tlog-init-exp-${item.id}`,
+                      date: item.date,
+                      kind: 'expense',
+                      label: '🍔 Custos de rua iniciais',
+                      amount: Number(item.extraStreetCost)
+                    }
+                  ]
+                : [])
+            ];
+
+        const updatedDraft = {
+          ...item,
+          initialGrossAmount: 0,
+          initialStreetCost: 0,
+          tankLogs: [...existingLogs, cleanLog],
+          updatedAt: nowIso
+        };
+        const bd = computeUberItemBreakdown(updatedDraft);
+        return {
+          ...updatedDraft,
+          grossAmount: bd.rawGross,
+          extraStreetCost: bd.streetCost,
+          maintenanceReserveAmount: bd.maintenanceReserve,
+          amount: bd.lucroLivreSigned
+        };
+      });
+
+      const nextState = {
+        ...prev,
+        extraIncomes: nextExtraIncomes
+      };
+      return {
+        ...nextState,
+        transactions: syncMonthIncomeAndTitheTransactions(nextState, targetYm)
+      };
+    });
+
+    showToast(
+      cleanLog.kind === 'expense'
+        ? `Gasto "${cleanLog.label}" (-${formatCurrency(cleanLog.amount)}) descontado do tanque! 🍔`
+        : `Ganho de +${formatCurrency(cleanLog.amount)} somado ao tanque e lucro recalculado! 🚗💰`
+    );
+  };
+
+  const handleRemoveUberTankLog = (tankId, logId) => {
+    const nowIso = new Date().toISOString();
+    setState((prev) => {
+      const targetItem = (prev.extraIncomes || []).find((i) => i.id === tankId);
+      if (!targetItem) return prev;
+      const targetYm = targetItem.date ? targetItem.date.slice(0, 7) : prev.selectedMonth;
+
+      const nextExtraIncomes = (prev.extraIncomes || []).map((item) => {
+        if (item.id !== tankId || !Array.isArray(item.tankLogs)) return item;
+        const nextLogs = item.tankLogs.filter((l) => l.id !== logId);
+        const updatedDraft = {
+          ...item,
+          initialGrossAmount: 0,
+          initialStreetCost: 0,
+          tankLogs: nextLogs,
+          updatedAt: nowIso
+        };
+        const bd = computeUberItemBreakdown(updatedDraft);
+        return {
+          ...updatedDraft,
+          grossAmount: bd.rawGross,
+          extraStreetCost: bd.streetCost,
+          maintenanceReserveAmount: bd.maintenanceReserve,
+          amount: bd.lucroLivreSigned
+        };
+      });
+
+      const nextState = {
+        ...prev,
+        extraIncomes: nextExtraIncomes
+      };
+      return {
+        ...nextState,
+        transactions: syncMonthIncomeAndTitheTransactions(nextState, targetYm)
+      };
+    });
+    showToast('Item removido do tanque e lucro atualizado.');
+  };
+
+  const handleToggleUberTankClosed = (tankId) => {
+    const nowIso = new Date().toISOString();
+    setState((prev) => ({
+      ...prev,
+      extraIncomes: (prev.extraIncomes || []).map((item) =>
+        item.id === tankId
+          ? { ...item, tankClosed: !item.tankClosed, updatedAt: nowIso }
+          : item
+      )
+    }));
+    showToast('Status do tanque atualizado! ⛽');
   };
 
   const handleTransferUberMaintenanceToGoal = (ym, reserveAmount) => {
@@ -2368,6 +2502,9 @@ export default function App() {
               onSaveStudentProfile={handleSaveStudentProfile}
               onCarryFuelToNextMonth={handleCarryFuelToNextMonth}
               onTransferUberMaintenanceToGoal={handleTransferUberMaintenanceToGoal}
+              onAddUberTankLog={handleAddUberTankLog}
+              onRemoveUberTankLog={handleRemoveUberTankLog}
+              onToggleUberTankClosed={handleToggleUberTankClosed}
             />
           )}
 
