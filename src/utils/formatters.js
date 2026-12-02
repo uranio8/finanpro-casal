@@ -587,6 +587,8 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
   let p2TitheableSigned = 0;
   let p1Maint = 0;
   let p2Maint = 0;
+  let p1ReceivedMaint = 0;
+  let p2ReceivedMaint = 0;
 
   monthExtras.forEach((i) => {
     const bd = getBreakdown(i);
@@ -603,6 +605,8 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
       if (isRec) {
         p1ReceivedSigned += sp.p1;
         p2ReceivedSigned += sp.p2;
+        p1ReceivedMaint += spMaint.p1;
+        p2ReceivedMaint += spMaint.p2;
       }
       if (isTithe) {
         p1TitheableSigned += sp.p1;
@@ -611,12 +615,18 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
     } else if (i.owner === 'partner2') {
       p2SignedLucroLivre += bd.lucroLivreSigned;
       p2Maint += bd.maintenanceReserve;
-      if (isRec) p2ReceivedSigned += bd.lucroLivreSigned;
+      if (isRec) {
+        p2ReceivedSigned += bd.lucroLivreSigned;
+        p2ReceivedMaint += bd.maintenanceReserve;
+      }
       if (isTithe) p2TitheableSigned += bd.lucroLivreSigned;
     } else {
       p1SignedLucroLivre += bd.lucroLivreSigned;
       p1Maint += bd.maintenanceReserve;
-      if (isRec) p1ReceivedSigned += bd.lucroLivreSigned;
+      if (isRec) {
+        p1ReceivedSigned += bd.lucroLivreSigned;
+        p1ReceivedMaint += bd.maintenanceReserve;
+      }
       if (isTithe) p1TitheableSigned += bd.lucroLivreSigned;
     }
   });
@@ -625,14 +635,16 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
   const p1LucroLivre = Math.max(0, Number((p1SignedLucroLivre - p1WeeklyFuel).toFixed(2)));
   const p2LucroLivre = Math.max(0, Number((p2SignedLucroLivre - p2WeeklyFuel).toFixed(2)));
 
-  // Base de Dízimo e Oferta = EXATAMENTE o Lucro Livre recebido
+  // Base de Dízimo e Oferta = EXATAMENTE o Lucro Livre recebido (fechado/sacado)
   const p1TitheableNet = Math.max(0, Number((p1TitheableSigned - p1WeeklyFuel).toFixed(2)));
   const p2TitheableNet = Math.max(0, Number((p2TitheableSigned - p2WeeklyFuel).toFixed(2)));
 
   p1Maint = Number(p1Maint.toFixed(2));
   p2Maint = Number(p2Maint.toFixed(2));
+  p1ReceivedMaint = Number(p1ReceivedMaint.toFixed(2));
+  p2ReceivedMaint = Number(p2ReceivedMaint.toFixed(2));
 
-  // Valor líquido que entra no orçamento doméstico após separar a Reserva de Manutenção do Carro
+  // Valor líquido projetado vs. efetivamente fechado/recebido que entra no Saldo Livre do mês
   const p1Net = Math.max(0, Number((p1LucroLivre - p1Maint).toFixed(2)));
   const p2Net = Math.max(0, Number((p2LucroLivre - p2Maint).toFixed(2)));
 
@@ -647,11 +659,11 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
 
   const p1ReceivedNet = Math.max(
     0,
-    Math.min(p1Net, Number((p1ReceivedLucroLivre - p1Maint).toFixed(2)))
+    Number((p1ReceivedLucroLivre - p1ReceivedMaint).toFixed(2))
   );
   const p2ReceivedNet = Math.max(
     0,
-    Math.min(p2Net, Number((p2ReceivedLucroLivre - p2Maint).toFixed(2)))
+    Number((p2ReceivedLucroLivre - p2ReceivedMaint).toFixed(2))
   );
 
   const totalRawGross = Number(
@@ -691,7 +703,7 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
   );
   const uberPendingMaintTransfer = Number(
     uberItems
-      .filter((i) => !i.maintenanceTransferredToGoal)
+      .filter((i) => i.status === 'received' && !i.maintenanceTransferredToGoal)
       .reduce((a, i) => a + getBreakdown(i).maintenanceReserve, 0)
       .toFixed(2)
   );

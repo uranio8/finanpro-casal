@@ -52,7 +52,7 @@ export default function ReportPrintModal({ state, onClose }) {
   const computeMonthSummary = (ym) => {
     const eff = getEffectiveMonthIncome(state, ym);
     const extraNetSummary = getMonthlyExtraNetSummary(state, ym);
-    const extraTotal = extraNetSummary.totalNet;
+    const extraTotal = extraNetSummary.totalReceivedNet;
 
     const monthTxs = transactions.filter((t) => t.dueDate && t.dueDate.startsWith(ym));
     const adhocIncome = monthTxs

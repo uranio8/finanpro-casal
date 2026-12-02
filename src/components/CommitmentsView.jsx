@@ -424,7 +424,7 @@ export default function CommitmentsView({
     for (let i = 0; i < 12; i++) {
       const ym = shiftYearMonth(baseStartYm, i);
       const eff = getEffectiveMonthIncome(state, ym);
-      const extraTotal = getMonthlyExtraNetSummary(state, ym).totalNet;
+      const extraTotal = getMonthlyExtraNetSummary(state, ym).totalReceivedNet;
 
       const p1Tithe = ((eff.partner1Income || 0) * (tithePct + p1Off)) / 100;
       const p2Tithe = ((eff.partner2Income || 0) * (tithePct + p2Off)) / 100;

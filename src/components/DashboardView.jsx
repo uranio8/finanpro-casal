@@ -90,7 +90,8 @@ export default function DashboardView({
     [state, selectedMonth, ownerFilter]
   );
 
-  const totalExtraIncomeMonth = extraNetSummary.totalNet;
+  // Soma na Renda e no Saldo Livre do mês apenas rendas extras já fechadas / recebidas
+  const totalExtraIncomeMonth = extraNetSummary.totalReceivedNet;
 
   // Current month transactions
   const monthTransactions = useMemo(() => {

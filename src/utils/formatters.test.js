@@ -328,6 +328,60 @@ describe('getMonthlyExtraNetSummary', () => {
     expect(summary.fruitsSummary.totalSales).toBe(135);
     expect(summary.fruitsSummary.lucroLivre).toBe(35);
   });
+
+  it('keeps open (pending) fruit batches and Uber tanks out of Tithe and Saldo Livre until closed', () => {
+    const baseCouple = {
+      partner1Name: 'Wesley',
+      partner2Name: 'Beatriz',
+      partner1Income: 0,
+      partner2Income: 0,
+      titheEnabled: true,
+      tithePercent: 10,
+      partner1OfferingPercent: 5,
+      partner2OfferingPercent: 5,
+      donationAmount: 0,
+      includeExtraInTithe: true
+    };
+
+    const openState = {
+      selectedMonth: '2026-12',
+      couple: baseCouple,
+      extraIncomes: [
+        {
+          id: 'open-fruit',
+          type: 'fruits',
+          date: '2026-12-08',
+          weekOfMonth: 'Semana 2',
+          owner: 'partner1',
+          status: 'pending',
+          tankClosed: false,
+          applyTitheAndOffering: true,
+          fruitItems: [{ id: 'f1', name: '🍓 Morango', boughtQty: 2, unit: 'kg', cost: 50, initialSold: 0 }],
+          tankLogs: [{ id: 's1', date: '2026-12-09', kind: 'earning', fruitId: 'f1', amount: 150 }]
+        }
+      ],
+      weeklyExtraFuelCosts: {},
+      transactions: []
+    };
+
+    // Enquanto aberto ('pending'), prévia de lucro livre = 100, mas Saldo Livre recebido = 0 e Dízimo = 0!
+    const openSummary = getMonthlyExtraNetSummary(openState, '2026-12');
+    expect(openSummary.fruitsSummary.lucroLivre).toBe(100);
+    expect(openSummary.totalReceivedNet).toBe(0);
+    expect(openSummary.p1TitheableNet).toBe(0);
+    expect(syncMonthIncomeAndTitheTransactions(openState, '2026-12')).toHaveLength(0);
+
+    // Ao clicar em "Fechar Lote" (status: 'received', tankClosed: true), envia 100 p/ Saldo Livre e gera Dízimo+Oferta (15)
+    const closedState = {
+      ...openState,
+      extraIncomes: [{ ...openState.extraIncomes[0], status: 'received', tankClosed: true }]
+    };
+    const closedSummary = getMonthlyExtraNetSummary(closedState, '2026-12');
+    expect(closedSummary.totalReceivedNet).toBe(100);
+    expect(closedSummary.p1TitheableNet).toBe(100);
+    const closedTxs = syncMonthIncomeAndTitheTransactions(closedState, '2026-12');
+    expect(closedTxs.find((t) => t.category === 'dizimo')?.amount).toBe(15);
+  });
 });
 
 describe('syncMonthIncomeAndTitheTransactions', () => {

@@ -1008,11 +1008,18 @@ export default function App() {
     setState((prev) => {
       const targetItem = (prev.extraIncomes || []).find((i) => i.id === itemId);
       const targetYm = targetItem?.date ? targetItem.date.slice(0, 7) : prev.selectedMonth;
-      const nextExtraIncomes = (prev.extraIncomes || []).map((i) =>
-        i.id === itemId
-          ? { ...i, status: i.status === 'received' ? 'pending' : 'received' }
-          : i
-      );
+      const nowIso = new Date().toISOString();
+      const nextExtraIncomes = (prev.extraIncomes || []).map((i) => {
+        if (i.id !== itemId) return i;
+        const nextStatus = i.status === 'received' ? 'pending' : 'received';
+        const isBatch = i.type === 'uber' || i.type === 'fruits';
+        return {
+          ...i,
+          status: nextStatus,
+          ...(isBatch ? { tankClosed: nextStatus === 'received' } : {}),
+          updatedAt: nowIso
+        };
+      });
       const nextState = {
         ...prev,
         extraIncomes: nextExtraIncomes
@@ -1022,7 +1029,7 @@ export default function App() {
         transactions: syncMonthIncomeAndTitheTransactions(nextState, targetYm)
       };
     });
-    showToast('Status do recebimento e primícias atualizados!');
+    showToast('Status, primícias (Dízimo/Oferta) e Saldo Livre atualizados! ✨');
   };
 
   const handleDeleteExtraIncome = (itemId) => {
@@ -1239,15 +1246,44 @@ export default function App() {
 
   const handleToggleUberTankClosed = (tankId) => {
     const nowIso = new Date().toISOString();
-    setState((prev) => ({
-      ...prev,
-      extraIncomes: (prev.extraIncomes || []).map((item) =>
+    let closedNow = true;
+    let targetType = 'uber';
+
+    setState((prev) => {
+      const targetItem = (prev.extraIncomes || []).find((i) => i.id === tankId);
+      if (!targetItem) return prev;
+      targetType = targetItem.type || 'uber';
+      closedNow = !targetItem.tankClosed;
+      const targetYm = targetItem.date ? targetItem.date.slice(0, 7) : prev.selectedMonth;
+
+      const nextExtraIncomes = (prev.extraIncomes || []).map((item) =>
         item.id === tankId
-          ? { ...item, tankClosed: !item.tankClosed, updatedAt: nowIso }
+          ? {
+              ...item,
+              tankClosed: closedNow,
+              status: closedNow ? 'received' : 'pending',
+              updatedAt: nowIso
+            }
           : item
-      )
-    }));
-    showToast('Status do tanque atualizado! ⛽');
+      );
+
+      const nextState = {
+        ...prev,
+        extraIncomes: nextExtraIncomes
+      };
+      return {
+        ...nextState,
+        transactions: syncMonthIncomeAndTitheTransactions(nextState, targetYm)
+      };
+    });
+
+    showToast(
+      closedNow
+        ? targetType === 'fruits'
+          ? 'Lote fechado! Dízimo, Oferta e Saldo Livre do mês atualizados! 🍓✅'
+          : 'Tanque fechado! Dízimo, Oferta, Manutenção e Saldo Livre atualizados! 🚗✅'
+        : 'Reaberto para apuração (retirado temporariamente do Saldo Livre).'
+    );
   };
 
   const handleTransferUberMaintenanceToGoal = (ym, reserveAmount) => {

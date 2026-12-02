@@ -47,12 +47,13 @@ export default function CoupleSplitView({
   const p1ExtraReceived = extraNetSummary.p1ReceivedNet;
   const p1ExtraTitheable = extraNetSummary.p1TitheableNet;
   const p1ExtraPending = extraNetSummary.p1PendingNet;
-  const p1ExtraTotal = extraNetSummary.p1Net;
+  // Entra na divisão oficial do mês apenas o lucro extra efetivamente fechado / recebido
+  const p1ExtraTotal = p1ExtraReceived;
 
   const p2ExtraReceived = extraNetSummary.p2ReceivedNet;
   const p2ExtraTitheable = extraNetSummary.p2TitheableNet;
   const p2ExtraPending = extraNetSummary.p2PendingNet;
-  const p2ExtraTotal = p2ExtraReceived + p2ExtraPending;
+  const p2ExtraTotal = p2ExtraReceived;
 
   // Receitas Avulsas adicionadas diretamente via "+ Nova Receita" em Lançamentos (excluindo salários automáticos)
   const p1DirectAdhoc = monthTxs

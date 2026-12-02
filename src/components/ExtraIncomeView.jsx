@@ -199,7 +199,8 @@ export default function ExtraIncomeView({
       unitPrice: type === 'class' ? 90 : 100,
       fuelCost: '',
       owner: defaultOwner,
-      status: 'received',
+      status: type === 'uber' || type === 'fruits' ? 'pending' : 'received',
+      tankClosed: false,
       applyTitheAndOffering: true,
       notes: ''
     });
@@ -870,6 +871,8 @@ export default function ExtraIncomeView({
     const isActionOpen = quickBatchAction?.itemId === batch.id;
     const presets = isFruits ? FRUIT_EXPENSE_PRESETS : UBER_EXPENSE_PRESETS;
 
+    const isClosedAndCounted = Boolean(batch.tankClosed) && batch.status === 'received';
+
     return (
       <div
         key={batch.id}
@@ -877,7 +880,7 @@ export default function ExtraIncomeView({
           padding: '14px 16px',
           borderRadius: '14px',
           background: 'var(--bg-subtle)',
-          border: batch.tankClosed
+          border: isClosedAndCounted
             ? '1px solid var(--border-color)'
             : '1.5px solid var(--primary)'
         }}
@@ -887,17 +890,17 @@ export default function ExtraIncomeView({
             <span
               className="badge-pill badge-emerald"
               style={{
-                background: batch.tankClosed ? 'var(--border-color)' : undefined,
-                color: batch.tankClosed ? 'var(--text-secondary)' : undefined
+                background: isClosedAndCounted ? undefined : '#fef3c7',
+                color: isClosedAndCounted ? undefined : '#b45309'
               }}
             >
-              {batch.tankClosed
+              {isClosedAndCounted
                 ? isFruits
-                  ? '✅ Remessa Finalizada'
-                  : '✅ Tanque Fechado'
+                  ? '✅ Lote Fechado (No Saldo Livre)'
+                  : '✅ Tanque Fechado (No Saldo Livre)'
                 : isFruits
-                ? '🍓 Vendendo'
-                : '🟢 Tanque Ativo'}
+                ? '⏳ Em Apuração (Vendendo)'
+                : '⏳ Em Apuração (Rodando)'}
             </span>
             <strong style={{ fontSize: '15px' }}>
               {isFruits
@@ -930,10 +933,15 @@ export default function ExtraIncomeView({
             {onToggleUberTankClosed && (
               <button
                 type="button"
-                className="btn btn-sm btn-soft"
+                className={`btn btn-sm ${isClosedAndCounted ? 'btn-outline' : 'btn-soft'}`}
+                title={
+                  isClosedAndCounted
+                    ? 'Reabrir para ajustes (retira temporariamente do Saldo Livre)'
+                    : 'Encerra a apuração, calcula Dízimo/Oferta e envia o lucro para o Saldo Livre do Mês'
+                }
                 onClick={() => onToggleUberTankClosed(batch.id)}
               >
-                {batch.tankClosed
+                {isClosedAndCounted
                   ? 'Reabrir'
                   : isFruits
                   ? '✓ Fechar Lote'
@@ -1011,7 +1019,7 @@ export default function ExtraIncomeView({
           const isFruitListOpen =
             batchTableExpanded[batch.id] !== undefined
               ? batchTableExpanded[batch.id]
-              : !batch.tankClosed;
+              : !isClosedAndCounted;
 
           return (
             <div style={{ marginTop: '10px' }}>
@@ -1177,7 +1185,8 @@ export default function ExtraIncomeView({
             }}
           >
             <span>
-              Sobre o {isFruits ? 'Spread' : 'Lucro Livre'} ({formatCurrency(split.lucroLivre)}):{' '}
+              {isClosedAndCounted ? '✅ Contabilizado no Mês' : '⏳ Prévia ao fechar'} (
+              {formatCurrency(split.lucroLivre)}):{' '}
               {split.totalConsecrated > 0 && (
                 <>
                   🙏 Dízimo ({formatCurrency(split.tithe)}) + Oferta (
@@ -1191,8 +1200,10 @@ export default function ExtraIncomeView({
                 </>
               )}
             </span>
-            <strong className="text-emerald">
-              Sobra Limpa: {formatCurrency(split.finalCleanPocket)}
+            <strong className={isClosedAndCounted ? 'text-emerald' : 'text-amber'}>
+              {isClosedAndCounted
+                ? `No Saldo Livre: ${formatCurrency(split.finalCleanPocket)}`
+                : `Sobra prevista ao fechar: ${formatCurrency(split.finalCleanPocket)}`}
             </strong>
           </div>
         )}
