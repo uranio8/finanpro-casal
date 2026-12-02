@@ -319,14 +319,29 @@ export function getEffectiveMonthIncome(state, yearMonth) {
   };
 }
 
+export function splitJointAmount(amount) {
+  const num = Number(amount || 0);
+  const sign = num < 0 ? -1 : 1;
+  const absCents = Math.round(Math.abs(num) * 100);
+  const p1Cents = Math.ceil(absCents / 2);
+  const p2Cents = absCents - p1Cents;
+  return {
+    p1: Number(((sign * p1Cents) / 100).toFixed(2)),
+    p2: Number(((sign * p2Cents) / 100).toFixed(2))
+  };
+}
+
 export function computeUberItemBreakdown(item) {
   if (!item) {
     return {
       rawGross: 0,
       fuelCost: 0,
       streetCost: 0,
+      totalDirectCost: 0,
       lucroLivreSigned: 0,
       lucroLivre: 0,
+      roiPct: 0,
+      spreadMarginPct: 0,
       maintenanceReservePct: 0,
       maintenanceReserve: 0,
       netAfterMaintSigned: 0
@@ -345,23 +360,33 @@ export function computeUberItemBreakdown(item) {
         .reduce((a, l) => a + Math.max(0, Number(l.amount || 0)), 0)
     : 0;
 
+  // Suporta tanto Abastecimento (fuelCost) quanto Custo de Compra de Frutas (purchaseCost)
+  const primaryAcquisitionCost = Math.max(
+    0,
+    Number(item.purchaseCost !== undefined ? item.purchaseCost : item.fuelCost || 0)
+  );
+
   const baseGross = logs
     ? Math.max(0, Number(item.initialGrossAmount || 0))
     : item.grossAmount !== undefined
     ? Math.max(0, Number(item.grossAmount || 0))
-    : Math.max(0, Number(item.amount || 0)) + Math.max(0, Number(item.fuelCost || 0));
+    : Math.max(0, Number(item.amount || 0)) + primaryAcquisitionCost;
 
   const baseStreet = logs
     ? Math.max(0, Number(item.initialStreetCost || 0))
     : Math.max(0, Number(item.extraStreetCost || 0));
 
   const rawGross = Number((baseGross + logsEarnings).toFixed(2));
-  const fuelCost = Number(Math.max(0, Number(item.fuelCost || 0)).toFixed(2));
+  const fuelCost = Number(primaryAcquisitionCost.toFixed(2));
   const streetCost = Number((baseStreet + logsExpenses).toFixed(2));
+  const totalDirectCost = Number((fuelCost + streetCost).toFixed(2));
 
-  // Lucro Livre = Ganhos Recebidos - Abastecimento - Gastos do Dia (Merendas/Rua)
-  const lucroLivreSigned = Number((rawGross - fuelCost - streetCost).toFixed(2));
+  // Lucro Livre / Spread = Total Vendido/Recebido - Custo Principal (Gasolina ou Compra Frutas) - Custos Extras (Merenda/Embalagem)
+  const lucroLivreSigned = Number((rawGross - totalDirectCost).toFixed(2));
   const lucroLivre = Math.max(0, lucroLivreSigned);
+
+  const roiPct = totalDirectCost > 0 ? Math.round((lucroLivre / totalDirectCost) * 100) : 0;
+  const spreadMarginPct = rawGross > 0 ? Math.round((lucroLivre / rawGross) * 100) : 0;
 
   // Reserva p/ Manutenção calculada diretamente em cima do Lucro Livre (mesma base do Dízimo e Oferta)
   const maintenanceReservePct = Math.max(0, Number(item.maintenanceReservePct || 0));
@@ -376,8 +401,11 @@ export function computeUberItemBreakdown(item) {
     rawGross,
     fuelCost,
     streetCost,
+    totalDirectCost,
     lucroLivreSigned,
     lucroLivre,
+    roiPct,
+    spreadMarginPct,
     maintenanceReservePct,
     maintenanceReserve,
     netAfterMaintSigned
@@ -389,7 +417,7 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
     if (!i.date || !i.date.startsWith(ym)) return false;
     if (ownerFilter === 'partner1' && i.owner !== 'partner1') return false;
     if (ownerFilter === 'partner2' && i.owner !== 'partner2') return false;
-    if (ownerFilter === 'joint') return false;
+    if (ownerFilter === 'joint' && i.owner !== 'joint') return false;
     return true;
   });
 
@@ -435,7 +463,6 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
     }
 
     const totalWeekFuelAndCosts = Number((appliedFuel + weekItemFuel + weekItemStreet).toFixed(2));
-    // Lucro Livre da Semana (base limpa para Dízimo, Oferta e Reserva de Manutenção)
     const weekLucroLivre = Math.max(0, Number((weekLucroLivreSignedSum - appliedFuel).toFixed(2)));
     const weekReceivedLucroLivre = Math.max(
       0,
@@ -473,37 +500,59 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
     };
   });
 
-  const sumLucroLivreBy = (pred) =>
-    monthExtras.filter(pred).reduce((a, i) => a + getBreakdown(i).lucroLivreSigned, 0);
+  // Acumula P1, P2 e divide itens 'joint' (Casal / Conjunto) 50/50 com precisão de centavos
+  let p1SignedLucroLivre = 0;
+  let p2SignedLucroLivre = 0;
+  let p1ReceivedSigned = 0;
+  let p2ReceivedSigned = 0;
+  let p1TitheableSigned = 0;
+  let p2TitheableSigned = 0;
+  let p1Maint = 0;
+  let p2Maint = 0;
 
-  const sumMaintBy = (pred) =>
-    monthExtras.filter(pred).reduce((a, i) => a + getBreakdown(i).maintenanceReserve, 0);
+  monthExtras.forEach((i) => {
+    const bd = getBreakdown(i);
+    const isRec = i.status === 'received';
+    const isTithe = isRec && i.applyTitheAndOffering !== false;
 
-  const p1SignedLucroLivre = sumLucroLivreBy((i) => i.owner === 'partner1');
-  const p2SignedLucroLivre = sumLucroLivreBy((i) => i.owner === 'partner2');
-  const p1ReceivedSigned = sumLucroLivreBy(
-    (i) => i.owner === 'partner1' && i.status === 'received'
-  );
-  const p2ReceivedSigned = sumLucroLivreBy(
-    (i) => i.owner === 'partner2' && i.status === 'received'
-  );
-  const p1TitheableSigned = sumLucroLivreBy(
-    (i) => i.owner === 'partner1' && i.status === 'received' && i.applyTitheAndOffering !== false
-  );
-  const p2TitheableSigned = sumLucroLivreBy(
-    (i) => i.owner === 'partner2' && i.status === 'received' && i.applyTitheAndOffering !== false
-  );
+    if (i.owner === 'joint') {
+      const sp = splitJointAmount(bd.lucroLivreSigned);
+      const spMaint = splitJointAmount(bd.maintenanceReserve);
+      p1SignedLucroLivre += sp.p1;
+      p2SignedLucroLivre += sp.p2;
+      p1Maint += spMaint.p1;
+      p2Maint += spMaint.p2;
+      if (isRec) {
+        p1ReceivedSigned += sp.p1;
+        p2ReceivedSigned += sp.p2;
+      }
+      if (isTithe) {
+        p1TitheableSigned += sp.p1;
+        p2TitheableSigned += sp.p2;
+      }
+    } else if (i.owner === 'partner2') {
+      p2SignedLucroLivre += bd.lucroLivreSigned;
+      p2Maint += bd.maintenanceReserve;
+      if (isRec) p2ReceivedSigned += bd.lucroLivreSigned;
+      if (isTithe) p2TitheableSigned += bd.lucroLivreSigned;
+    } else {
+      p1SignedLucroLivre += bd.lucroLivreSigned;
+      p1Maint += bd.maintenanceReserve;
+      if (isRec) p1ReceivedSigned += bd.lucroLivreSigned;
+      if (isTithe) p1TitheableSigned += bd.lucroLivreSigned;
+    }
+  });
 
-  // Lucro Livre do Mês (Ganhos - Abastecimentos - Gastos nos Dias/Merendas)
+  // Lucro Livre do Mês (Ganhos - Custos Diretos/Abastecimentos/Compras de Frutas - Merendas/Embalagens)
   const p1LucroLivre = Math.max(0, Number((p1SignedLucroLivre - p1WeeklyFuel).toFixed(2)));
   const p2LucroLivre = Math.max(0, Number((p2SignedLucroLivre - p2WeeklyFuel).toFixed(2)));
 
-  // Base de Dízimo e Oferta = EXATAMENTE o Lucro Livre recebido (sem descontar a Reserva de Manutenção antes!)
+  // Base de Dízimo e Oferta = EXATAMENTE o Lucro Livre recebido
   const p1TitheableNet = Math.max(0, Number((p1TitheableSigned - p1WeeklyFuel).toFixed(2)));
   const p2TitheableNet = Math.max(0, Number((p2TitheableSigned - p2WeeklyFuel).toFixed(2)));
 
-  const p1Maint = sumMaintBy((i) => i.owner === 'partner1');
-  const p2Maint = sumMaintBy((i) => i.owner === 'partner2');
+  p1Maint = Number(p1Maint.toFixed(2));
+  p2Maint = Number(p2Maint.toFixed(2));
 
   // Valor líquido que entra no orçamento doméstico após separar a Reserva de Manutenção do Carro
   const p1Net = Math.max(0, Number((p1LucroLivre - p1Maint).toFixed(2)));
@@ -518,8 +567,14 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
     Math.min(p2LucroLivre, Number((p2ReceivedSigned - p2WeeklyFuel).toFixed(2)))
   );
 
-  const p1ReceivedNet = Math.max(0, Math.min(p1Net, Number((p1ReceivedLucroLivre - p1Maint).toFixed(2))));
-  const p2ReceivedNet = Math.max(0, Math.min(p2Net, Number((p2ReceivedLucroLivre - p2Maint).toFixed(2))));
+  const p1ReceivedNet = Math.max(
+    0,
+    Math.min(p1Net, Number((p1ReceivedLucroLivre - p1Maint).toFixed(2)))
+  );
+  const p2ReceivedNet = Math.max(
+    0,
+    Math.min(p2Net, Number((p2ReceivedLucroLivre - p2Maint).toFixed(2)))
+  );
 
   const totalRawGross = Number(
     monthExtras.reduce((a, i) => a + getBreakdown(i).rawGross, 0).toFixed(2)
@@ -544,7 +599,7 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
   const totalReceivedNet = Number((p1ReceivedNet + p2ReceivedNet).toFixed(2));
   const totalPendingNet = Math.max(0, Number((totalNet - totalReceivedNet).toFixed(2)));
 
-  // Resumo específico da operação de Uber / Apps de Transporte no mês
+  // 1. Resumo Uber
   const uberItems = monthExtras.filter((i) => i.type === 'uber');
   const uberGross = Number(uberItems.reduce((a, i) => a + getBreakdown(i).rawGross, 0).toFixed(2));
   const uberItemFuel = Number(
@@ -606,6 +661,89 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
     fuelPct: uberGross > 0 ? Math.round(((uberItemFuel + uberStreetCost) / uberGross) * 100) : 0
   };
 
+  // 2. Resumo Venda de Frutas (Spread)
+  const fruitItems = monthExtras.filter((i) => i.type === 'fruits');
+  const fruitsSalesGross = Number(
+    fruitItems.reduce((a, i) => a + getBreakdown(i).rawGross, 0).toFixed(2)
+  );
+  const fruitsPurchaseCost = Number(
+    fruitItems.reduce((a, i) => a + getBreakdown(i).fuelCost, 0).toFixed(2)
+  );
+  const fruitsExtraCost = Number(
+    fruitItems.reduce((a, i) => a + getBreakdown(i).streetCost, 0).toFixed(2)
+  );
+  const fruitsTotalCost = Number((fruitsPurchaseCost + fruitsExtraCost).toFixed(2));
+  const fruitsSpreadSigned = Number((fruitsSalesGross - fruitsTotalCost).toFixed(2));
+  const fruitsLucroLivre = Math.max(0, fruitsSpreadSigned);
+  const fruitsSummary = {
+    count: fruitItems.length,
+    totalSales: fruitsSalesGross,
+    purchaseCost: fruitsPurchaseCost,
+    extraCost: fruitsExtraCost,
+    totalCost: fruitsTotalCost,
+    spreadSigned: fruitsSpreadSigned,
+    lucroLivre: fruitsLucroLivre,
+    roiPct: fruitsTotalCost > 0 ? Math.round((fruitsLucroLivre / fruitsTotalCost) * 100) : 0,
+    marginPct: fruitsSalesGross > 0 ? Math.round((fruitsLucroLivre / fruitsSalesGross) * 100) : 0
+  };
+
+  // 3. Resumo Comissões TikTok & Lojas Virtuais
+  const commItems = monthExtras.filter(
+    (i) => i.type === 'commission' || i.type === 'sale' || i.type === 'service'
+  );
+  const commReceived = Number(
+    commItems
+      .filter((i) => i.status === 'received')
+      .reduce((a, i) => a + getBreakdown(i).lucroLivre, 0)
+      .toFixed(2)
+  );
+  const commPending = Number(
+    commItems
+      .filter((i) => i.status !== 'received')
+      .reduce((a, i) => a + getBreakdown(i).lucroLivre, 0)
+      .toFixed(2)
+  );
+  const commTotal = Number((commReceived + commPending).toFixed(2));
+  const commissionsSummary = {
+    count: commItems.length,
+    received: commReceived,
+    pending: commPending,
+    lucroLivre: commTotal
+  };
+
+  // 4. Resumo Aulas Particulares
+  const classItems = monthExtras.filter((i) => i.type === 'class');
+  const classHours = Number(
+    classItems.reduce((a, i) => a + Math.max(0, Number(i.hoursOrQty || 0)), 0).toFixed(1)
+  );
+  const classLucroLivre = Math.max(
+    0,
+    Number(
+      (
+        classItems.reduce((a, i) => a + getBreakdown(i).lucroLivreSigned, 0) - totalWeeklyFuel
+      ).toFixed(2)
+    )
+  );
+  const classReceived = Number(
+    classItems
+      .filter((i) => i.status === 'received')
+      .reduce((a, i) => a + getBreakdown(i).lucroLivre, 0)
+      .toFixed(2)
+  );
+  const classPending = Number(
+    classItems
+      .filter((i) => i.status !== 'received')
+      .reduce((a, i) => a + getBreakdown(i).lucroLivre, 0)
+      .toFixed(2)
+  );
+  const classesSummary = {
+    count: classItems.length,
+    totalHours: classHours,
+    lucroLivre: classLucroLivre,
+    received: classReceived,
+    pending: classPending
+  };
+
   return {
     byWeek,
     totalWeeklyFuel: Number(totalWeeklyFuel.toFixed(2)),
@@ -630,7 +768,10 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
     p2TitheableNet,
     p1PendingNet: Math.max(0, Number((p1Net - p1ReceivedNet).toFixed(2))),
     p2PendingNet: Math.max(0, Number((p2Net - p2ReceivedNet).toFixed(2))),
-    uberSummary
+    uberSummary,
+    fruitsSummary,
+    commissionsSummary,
+    classesSummary
   };
 }
 

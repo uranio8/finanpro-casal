@@ -966,12 +966,14 @@ export default function App() {
     });
     showToast(
       itemData.type === 'uber'
-        ? itemData.uberEntryMode === 'fuel_only'
-          ? 'Abastecimento registrado para abater nas corridas! ⛽'
-          : 'Giro de Uber registrado com sucesso! 🚗💨'
+        ? 'Abastecimento / giro de Uber registrado! 🚗💨'
+        : itemData.type === 'fruits'
+        ? 'Remessa de frutas registrada com sucesso! 🍓✨'
+        : itemData.type === 'commission'
+        ? `Comissão (${itemData.storePlatform || 'TikTok / Loja'}) registrada! 📱💰`
         : itemData.type === 'class'
         ? 'Aula particular registrada na semana! 🎓'
-        : 'Venda / ganho extra registrado com sucesso! 💰'
+        : 'Ganho extra registrado com sucesso! 💰'
     );
   };
 
@@ -1185,8 +1187,8 @@ export default function App() {
 
     showToast(
       cleanLog.kind === 'expense'
-        ? `Gasto "${cleanLog.label}" (-${formatCurrency(cleanLog.amount)}) descontado do tanque! 🍔`
-        : `Ganho de +${formatCurrency(cleanLog.amount)} somado ao tanque e lucro recalculado! 🚗💰`
+        ? `Custo "${cleanLog.label}" (-${formatCurrency(cleanLog.amount)}) descontado! 📉`
+        : `+${formatCurrency(cleanLog.amount)} somado e Lucro Livre recalculado! 💰✨`
     );
   };
 
@@ -2321,7 +2323,7 @@ export default function App() {
 
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: 'fa-chart-line' },
-    { id: 'extra-income', label: 'Renda Extra, Uber & Aulas', icon: 'fa-sack-dollar' },
+    { id: 'extra-income', label: 'Renda Extra & Negócios', icon: 'fa-sack-dollar' },
     { id: 'commitments', label: 'Parcelados & Fixas', icon: 'fa-file-invoice-dollar' },
     { id: 'transactions', label: 'Lançamentos & Mês', icon: 'fa-calendar-check' },
     { id: 'cards', label: 'Cartões & Faturas', icon: 'fa-credit-card' },

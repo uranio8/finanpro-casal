@@ -201,6 +201,95 @@ describe('getMonthlyExtraNetSummary', () => {
     expect(splitOdd.daysInNextMonth).toBe(2);
     expect(Number((splitOdd.currMonthFuel + splitOdd.nextMonthFuel).toFixed(2))).toBe(100);
   });
+
+  it('calculates joint Fruit Spread (buy vs sell) and TikTok Commissions with exact 50/50 cent split and Tithe on Spread only', () => {
+    const state = {
+      selectedMonth: '2026-12',
+      couple: {
+        partner1Name: 'Wesley',
+        partner2Name: 'Beatriz',
+        partner1Income: 0,
+        partner2Income: 0,
+        titheEnabled: true,
+        tithePercent: 10,
+        partner1OfferingPercent: 5,
+        partner2OfferingPercent: 5,
+        donationAmount: 0,
+        includeExtraInTithe: true
+      },
+      extraIncomes: [
+        // Lote de Frutas do Casal: comprou por R$ 200 + R$ 20 embalagens = R$ 220 custo; vendeu R$ 380,01 -> Spread = R$ 160,01
+        {
+          id: 'fruit-1',
+          type: 'fruits',
+          title: '🍓 Morango & Uva',
+          date: '2026-12-03',
+          weekOfMonth: 'Semana 1',
+          purchaseCost: 200,
+          fuelCost: 200,
+          tankLogs: [
+            { id: 'f-exp', date: '2026-12-03', kind: 'expense', label: '🛍️ Embalagens', amount: 20 },
+            { id: 'f-s1', date: '2026-12-04', kind: 'earning', label: '🍓 Vendas Quinta', amount: 180.01 },
+            { id: 'f-s2', date: '2026-12-05', kind: 'earning', label: '🍓 Vendas Sexta', amount: 200 }
+          ],
+          owner: 'joint',
+          status: 'received',
+          applyTitheAndOffering: true
+        },
+        // Comissão TikTok Shop já sacada (R$ 100,00) do Casal
+        {
+          id: 'comm-1',
+          type: 'commission',
+          storePlatform: '🎵 TikTok Shop',
+          title: 'Comissão TikTok Shop',
+          date: '2026-12-10',
+          weekOfMonth: 'Semana 2',
+          grossAmount: 100,
+          amount: 100,
+          owner: 'joint',
+          status: 'received',
+          applyTitheAndOffering: true
+        },
+        // Comissão Shopee ainda pendente no app (R$ 80,00) -> não entra no Dízimo antes do saque!
+        {
+          id: 'comm-2',
+          type: 'commission',
+          storePlatform: '🧡 Shopee',
+          title: 'Comissão Shopee Pendente',
+          date: '2026-12-12',
+          weekOfMonth: 'Semana 2',
+          grossAmount: 80,
+          amount: 80,
+          owner: 'joint',
+          status: 'pending',
+          applyTitheAndOffering: true
+        }
+      ],
+      weeklyExtraFuelCosts: {},
+      transactions: []
+    };
+
+    const summary = getMonthlyExtraNetSummary(state, '2026-12', 'all');
+    // Frutas: Vendido 380.01 - Custo 220 = Spread 160.01
+    expect(summary.fruitsSummary.totalSales).toBe(380.01);
+    expect(summary.fruitsSummary.totalCost).toBe(220);
+    expect(summary.fruitsSummary.lucroLivre).toBe(160.01);
+
+    // Comissões: 100 sacado + 80 pendente = 180 total
+    expect(summary.commissionsSummary.received).toBe(100);
+    expect(summary.commissionsSummary.pending).toBe(80);
+    expect(summary.commissionsSummary.lucroLivre).toBe(180);
+
+    // Divisão exata de centavos 50/50 para o Casal (160.01 + 180 = 340.01 -> P1: 170.01, P2: 170.00)
+    expect(Number((summary.p1Net + summary.p2Net).toFixed(2))).toBe(340.01);
+
+    // Base dizimável recebida = 160.01 (Spread das frutas) + 100.00 (TikTok sacado) = 260.01 (P1: 130.01, P2: 130.00)
+    expect(Number((summary.p1TitheableNet + summary.p2TitheableNet).toFixed(2))).toBe(260.01);
+
+    // Filtro 'joint' retorna apenas os itens conjuntos do Casal
+    const jointOnly = getMonthlyExtraNetSummary(state, '2026-12', 'joint');
+    expect(jointOnly.totalLucroLivre).toBe(340.01);
+  });
 });
 
 describe('syncMonthIncomeAndTitheTransactions', () => {

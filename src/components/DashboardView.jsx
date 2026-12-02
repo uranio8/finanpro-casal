@@ -80,7 +80,7 @@ export default function DashboardView({
       if (!item.date || !item.date.startsWith(selectedMonth)) return false;
       if (ownerFilter === 'partner1' && item.owner !== 'partner1') return false;
       if (ownerFilter === 'partner2' && item.owner !== 'partner2') return false;
-      if (ownerFilter === 'joint') return false;
+      if (ownerFilter === 'joint' && item.owner !== 'joint') return false;
       return true;
     });
   }, [extraIncomes, selectedMonth, ownerFilter]);

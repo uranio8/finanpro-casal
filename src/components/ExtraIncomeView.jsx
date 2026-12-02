@@ -5,17 +5,39 @@ import {
   getMonthLabel,
   getMonthlyExtraNetSummary,
   getAutoWeekOfMonth,
-  computeUberItemBreakdown
+  computeUberItemBreakdown,
+  splitJointAmount
 } from '../utils/formatters';
 import CurrencyInput from './CurrencyInput';
 
 const WEEKS = ['Semana 1', 'Semana 2', 'Semana 3', 'Semana 4', 'Semana 5'];
 const UBER_PLATFORMS = ['Uber', '99Pop', 'Uber + 99', 'InDrive', 'Múltiplos Apps'];
-const STREET_EXPENSE_PRESETS = [
+const STORE_PLATFORMS = [
+  '🎵 TikTok Shop',
+  '🧡 Shopee',
+  '💛 Mercado Livre',
+  '📦 Amazon',
+  '👗 Shein',
+  '🛒 Outra Loja Virtual'
+];
+const FRUIT_PRESETS = [
+  '🍓 Morango & Uva',
+  '🥭 Manga & Abacaxi',
+  '🍉 Melancia & Melão',
+  '🍌 Banana & Maçã',
+  '🥗 Mix de Frutas / Bandejas'
+];
+const UBER_EXPENSE_PRESETS = [
   '🍔 Merenda / Lanche',
   '💧 Água / Café',
   '🚿 Lavagem',
   '🔧 Calibragem / Outros'
+];
+const FRUIT_EXPENSE_PRESETS = [
+  '🛍️ Embalagens / Potes',
+  '🛵 Entrega / Gasolina',
+  '🧊 Conservação / Sacolas',
+  '📉 Perda / Outros'
 ];
 
 export default function ExtraIncomeView({
@@ -33,9 +55,9 @@ export default function ExtraIncomeView({
   onRemoveUberTankLog,
   onToggleUberTankClosed
 }) {
+  const [activeSubTab, setActiveSubTab] = useState('overview'); // 'overview' | 'uber' | 'fruits' | 'commissions' | 'classes'
   const [saveStudent, setSaveStudent] = useState(false);
   const [selectedWeek, setSelectedWeek] = useState('all');
-  const [typeFilter, setTypeFilter] = useState('all'); // 'all' | 'uber' | 'class' | 'sale' | 'service'
   const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'received' | 'pending'
   const [search, setSearch] = useState('');
 
@@ -43,11 +65,10 @@ export default function ExtraIncomeView({
   const [editingId, setEditingId] = useState(null);
   const [showUberAdvanced, setShowUberAdvanced] = useState(false);
 
-  // Estado da barra rápida inline nos Cards de Tanque ("+ Ganho" ou "- Gasto/Merenda")
-  const [quickTankAction, setQuickTankAction] = useState(null); // { tankId, kind: 'earning' | 'expense', date, label, amount }
+  // Barra rápida inline nos Cards de Uber e Remessas de Frutas
+  const [quickBatchAction, setQuickBatchAction] = useState(null); // { itemId, itemType, kind: 'earning' | 'expense', date, label, amount }
 
   const { extraIncomes = [], savedStudents = [], selectedMonth, couple, ownerFilter } = state;
-  const isJointFilter = ownerFilter === 'joint';
 
   const getSmartDefaultDate = () => {
     const now = new Date();
@@ -60,8 +81,9 @@ export default function ExtraIncomeView({
     const dt = getSmartDefaultDate();
     return {
       title: '',
-      type: 'uber',
+      type: 'uber', // 'uber' | 'fruits' | 'commission' | 'class'
       appPlatform: 'Uber',
+      storePlatform: '🎵 TikTok Shop',
       uberGrossAmount: '',
       extraStreetCost: '',
       onlineHours: '',
@@ -74,7 +96,7 @@ export default function ExtraIncomeView({
       date: dt,
       hoursOrQty: 2,
       unitPrice: 90,
-      fuelCost: '',
+      fuelCost: '', // Usado p/ Abastecimento (Uber), Custo Compra Frutas (fruits) ou Gasolina Aula (class)
       owner: 'partner1',
       status: 'received',
       applyTitheAndOffering: true,
@@ -82,7 +104,7 @@ export default function ExtraIncomeView({
     };
   });
 
-  // Fechar modal ao pressionar tecla Escape (WCAG)
+  // Fechar modal / barra rápida ao pressionar tecla Escape (WCAG)
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
@@ -90,40 +112,58 @@ export default function ExtraIncomeView({
           setIsModalOpen(false);
           setEditingId(null);
         }
-        if (quickTankAction) {
-          setQuickTankAction(null);
+        if (quickBatchAction) {
+          setQuickBatchAction(null);
         }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isModalOpen, quickTankAction]);
+  }, [isModalOpen, quickBatchAction]);
 
   const openModalWithType = (type = 'uber') => {
     setEditingId(null);
     setShowUberAdvanced(false);
     const startDt = getSmartDefaultDate();
     const autoWeek = getAutoWeekOfMonth(startDt);
-    const isUber = type === 'uber';
+
+    const defaultOwner =
+      ownerFilter === 'joint'
+        ? 'joint'
+        : ownerFilter === 'partner2'
+        ? 'partner2'
+        : type === 'fruits' || type === 'commission'
+        ? 'joint'
+        : 'partner1';
+
+    const defaultTitle =
+      type === 'fruits'
+        ? '🍓 Morango & Uva'
+        : type === 'commission'
+        ? 'Comissão TikTok Shop'
+        : type === 'class'
+        ? 'Aula Particular — '
+        : '';
 
     setForm({
-      title: isUber ? '' : type === 'class' ? 'Aula Particular — ' : 'Venda — ',
+      title: defaultTitle,
       type,
       appPlatform: 'Uber',
+      storePlatform: '🎵 TikTok Shop',
       uberGrossAmount: '',
       extraStreetCost: '',
       onlineHours: '',
       tripsCount: '',
       kmDriven: '',
-      enableMaintenanceReserve: isUber,
+      enableMaintenanceReserve: type === 'uber',
       maintenanceReservePct: 10,
-      studentOrClient: isUber ? 'Uber' : '',
+      studentOrClient: type === 'uber' ? 'Uber' : type === 'commission' ? '🎵 TikTok Shop' : '',
       weekOfMonth: autoWeek,
       date: startDt,
       hoursOrQty: type === 'class' ? 2 : 1,
       unitPrice: type === 'class' ? 90 : 100,
       fuelCost: '',
-      owner: type === 'sale' ? 'partner2' : 'partner1',
+      owner: defaultOwner,
       status: 'received',
       applyTitheAndOffering: true,
       notes: ''
@@ -133,23 +173,41 @@ export default function ExtraIncomeView({
 
   const openEditModal = (item) => {
     setEditingId(item.id);
-    const isUber = item.type === 'uber';
+    const normalizedType =
+      item.type === 'sale' || item.type === 'service' ? 'commission' : item.type || 'class';
+    const isBatchType = normalizedType === 'uber' || normalizedType === 'fruits';
     const bd = computeUberItemBreakdown(item);
     const hasLogs = Array.isArray(item.tankLogs) && item.tankLogs.length > 0;
     const hasAdvanced =
       Boolean(item.onlineHours) ||
       Boolean(item.tripsCount) ||
       Boolean(item.kmDriven) ||
-      Boolean(item.notes) ||
-      (!hasLogs && bd.streetCost > 0);
+      Boolean(item.notes);
 
     setShowUberAdvanced(hasAdvanced);
     setForm({
       title: item.title || '',
-      type: item.type || 'class',
+      type: normalizedType,
       appPlatform: item.appPlatform || 'Uber',
-      uberGrossAmount: isUber ? (hasLogs ? '' : bd.rawGross > 0 ? bd.rawGross : '') : '',
-      extraStreetCost: isUber ? (hasLogs ? '' : bd.streetCost > 0 ? bd.streetCost : '') : '',
+      storePlatform: item.storePlatform || item.studentOrClient || '🎵 TikTok Shop',
+      uberGrossAmount: isBatchType
+        ? hasLogs
+          ? ''
+          : bd.rawGross > 0
+          ? bd.rawGross
+          : ''
+        : normalizedType === 'commission'
+        ? bd.rawGross || ''
+        : '',
+      extraStreetCost: isBatchType
+        ? hasLogs
+          ? ''
+          : bd.streetCost > 0
+          ? bd.streetCost
+          : ''
+        : normalizedType === 'commission' && bd.streetCost > 0
+        ? bd.streetCost
+        : '',
       onlineHours: item.onlineHours || '',
       tripsCount: item.tripsCount || '',
       kmDriven: item.kmDriven || '',
@@ -170,28 +228,43 @@ export default function ExtraIncomeView({
     setIsModalOpen(true);
   };
 
-  // Filter by active month & ownerFilter
+  // Filtra pelo mês ativo e pelo filtro de titularidade do topo (incluindo 'joint' = Casal!)
   const monthItems = useMemo(() => {
-    if (ownerFilter === 'joint') return [];
     return extraIncomes
       .filter((item) => {
         if (!item.date || !item.date.startsWith(selectedMonth)) return false;
         if (ownerFilter === 'partner1' && item.owner !== 'partner1') return false;
         if (ownerFilter === 'partner2' && item.owner !== 'partner2') return false;
+        if (ownerFilter === 'joint' && item.owner !== 'joint') return false;
         return true;
       })
       .sort((a, b) => a.date.localeCompare(b.date));
   }, [extraIncomes, selectedMonth, ownerFilter]);
 
   const monthUberTanks = useMemo(
+    () => monthItems.filter((i) => i.type === 'uber').sort((a, b) => b.date.localeCompare(a.date)),
+    [monthItems]
+  );
+
+  const monthFruitBatches = useMemo(
+    () => monthItems.filter((i) => i.type === 'fruits').sort((a, b) => b.date.localeCompare(a.date)),
+    [monthItems]
+  );
+
+  const monthCommissions = useMemo(
     () =>
       monthItems
-        .filter((i) => i.type === 'uber')
+        .filter((i) => i.type === 'commission' || i.type === 'sale' || i.type === 'service')
         .sort((a, b) => b.date.localeCompare(a.date)),
     [monthItems]
   );
 
-  // Calcula Dízimo, Oferta e Reserva de Manutenção TODOS sobre o Lucro Livre do item
+  const monthClasses = useMemo(
+    () => monthItems.filter((i) => i.type === 'class').sort((a, b) => b.date.localeCompare(a.date)),
+    [monthItems]
+  );
+
+  // Calcula Dízimo, Oferta e Manutenção TODOS sobre o Lucro Livre (suportando Casal 50/50!)
   const computeItemSplitOnLucroLivre = (item) => {
     const bd = computeUberItemBreakdown(item);
     const lucroLivre = bd.lucroLivre;
@@ -207,42 +280,47 @@ export default function ExtraIncomeView({
         ...bd,
         tithe: 0,
         offering: 0,
-        offeringPct: 0,
         totalConsecrated: 0,
         finalCleanPocket: Number((bd.lucroLivreSigned - maintReserve).toFixed(2))
       };
     }
 
     const tithePct = Number(couple.tithePercent ?? 10);
-    const offeringPct =
-      item.owner === 'partner2'
-        ? Number(couple.partner2OfferingPercent ?? 5)
-        : Number(couple.partner1OfferingPercent ?? 5);
+    const p1OffPct = Number(couple.partner1OfferingPercent ?? 5);
+    const p2OffPct = Number(couple.partner2OfferingPercent ?? 5);
 
-    const tithe = Number(((lucroLivre * tithePct) / 100).toFixed(2));
-    const offering = Number(((lucroLivre * offeringPct) / 100).toFixed(2));
+    let tithe = 0;
+    let offering = 0;
+
+    if (item.owner === 'joint') {
+      const sp = splitJointAmount(lucroLivre);
+      tithe = Number((((sp.p1 + sp.p2) * tithePct) / 100).toFixed(2));
+      offering = Number(((sp.p1 * p1OffPct + sp.p2 * p2OffPct) / 100).toFixed(2));
+    } else {
+      const offPct = item.owner === 'partner2' ? p2OffPct : p1OffPct;
+      tithe = Number(((lucroLivre * tithePct) / 100).toFixed(2));
+      offering = Number(((lucroLivre * offPct) / 100).toFixed(2));
+    }
+
     const totalConsecrated = Number((tithe + offering).toFixed(2));
-    const finalCleanPocket = Number(
-      (lucroLivre - totalConsecrated - maintReserve).toFixed(2)
-    );
+    const finalCleanPocket = Number((lucroLivre - totalConsecrated - maintReserve).toFixed(2));
 
     return {
       ...bd,
       tithe,
       offering,
-      offeringPct,
       totalConsecrated,
       finalCleanPocket
     };
   };
 
-  // Summary metrics
+  // Resumo geral e por sub-aba
   const extraNetSummary = useMemo(
     () => getMonthlyExtraNetSummary(state, selectedMonth, ownerFilter),
     [state, selectedMonth, ownerFilter]
   );
 
-  const uberSummary = extraNetSummary.uberSummary;
+  const { uberSummary, fruitsSummary, commissionsSummary, classesSummary } = extraNetSummary;
 
   const metrics = useMemo(() => {
     const totalLucroLivre = extraNetSummary.totalLucroLivre;
@@ -250,21 +328,8 @@ export default function ExtraIncomeView({
     const totalWeeklyFuel = extraNetSummary.totalWeeklyFuel;
     const totalReceived = extraNetSummary.totalReceivedLucroLivre;
     const totalPending = extraNetSummary.totalPendingLucroLivre;
-
-    const classItems = monthItems.filter((i) => i.type === 'class');
-    const totalClassesAmount = classItems.reduce(
-      (acc, i) => acc + computeUberItemBreakdown(i).lucroLivre,
-      0
-    );
-    const totalClassHours = classItems.reduce((acc, i) => acc + Number(i.hoursOrQty || 0), 0);
     const totalFuelAndStreetCost = Number(
       (extraNetSummary.totalItemFuel + extraNetSummary.totalStreetCost + totalWeeklyFuel).toFixed(2)
-    );
-
-    const salesItems = monthItems.filter((i) => i.type !== 'class' && i.type !== 'uber');
-    const totalSalesAmount = salesItems.reduce(
-      (acc, i) => acc + computeUberItemBreakdown(i).lucroLivre,
-      0
     );
 
     const tithePct =
@@ -278,7 +343,6 @@ export default function ExtraIncomeView({
         ? Number(couple.partner2OfferingPercent ?? 5)
         : 0;
 
-    // Dízimo e Oferta calculados sobre p1TitheableNet / p2TitheableNet (= Lucro Livre!)
     const p1Tithe = Number(((extraNetSummary.p1TitheableNet * tithePct) / 100).toFixed(2));
     const p1Offering = Number(((extraNetSummary.p1TitheableNet * p1OffPct) / 100).toFixed(2));
     const p2Tithe = Number(((extraNetSummary.p2TitheableNet * tithePct) / 100).toFixed(2));
@@ -298,19 +362,14 @@ export default function ExtraIncomeView({
       totalWeeklyFuel,
       totalReceived,
       totalPending,
-      totalClassesAmount,
-      totalClassHours,
       totalFuelAndStreetCost,
-      totalSalesAmount,
-      salesCount: salesItems.length,
       totalTithe,
       totalOffering,
       totalConsecrated,
       totalCleanPocket
     };
-  }, [monthItems, couple, extraNetSummary]);
+  }, [couple, extraNetSummary]);
 
-  // Weekly breakdown
   const weeklySummary = useMemo(() => {
     const tithePct =
       couple.titheEnabled && couple.includeExtraInTithe ? Number(couple.tithePercent ?? 10) : 0;
@@ -338,102 +397,118 @@ export default function ExtraIncomeView({
         received: w.receivedNet,
         pending: w.pendingNet,
         classesCount: w.classesCount,
-        uberDaysCount: w.uberDaysCount,
         weekTitheAndOffering
       };
     });
   }, [extraNetSummary, couple]);
 
-  const filteredItems = useMemo(() => {
+  const filteredTableItems = useMemo(() => {
     return monthItems.filter((item) => {
-      if (selectedWeek !== 'all' && item.weekOfMonth !== selectedWeek) return false;
-      if (typeFilter !== 'all' && item.type !== typeFilter) return false;
-      if (statusFilter !== 'all' && item.status !== statusFilter) return false;
+      if (activeSubTab === 'uber' && item.type !== 'uber') return false;
+      if (activeSubTab === 'fruits' && item.type !== 'fruits') return false;
       if (
-        search &&
-        !item.title.toLowerCase().includes(search.toLowerCase()) &&
-        !(item.studentOrClient || '').toLowerCase().includes(search.toLowerCase()) &&
-        !(item.appPlatform || '').toLowerCase().includes(search.toLowerCase())
+        activeSubTab === 'commissions' &&
+        item.type !== 'commission' &&
+        item.type !== 'sale' &&
+        item.type !== 'service'
       ) {
         return false;
       }
+      if (activeSubTab === 'classes' && item.type !== 'class') return false;
+
+      if (selectedWeek !== 'all' && item.weekOfMonth !== selectedWeek) return false;
+      if (statusFilter !== 'all' && item.status !== statusFilter) return false;
+      if (search) {
+        const q = search.toLowerCase();
+        if (
+          !item.title.toLowerCase().includes(q) &&
+          !(item.studentOrClient || '').toLowerCase().includes(q) &&
+          !(item.appPlatform || '').toLowerCase().includes(q) &&
+          !(item.storePlatform || '').toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+      }
       return true;
     });
-  }, [monthItems, selectedWeek, typeFilter, statusFilter, search]);
+  }, [monthItems, activeSubTab, selectedWeek, statusFilter, search]);
 
-  const isUberForm = form.type === 'uber';
-
-  // Cálculos ao vivo no modal
+  // Cálculos ao vivo no Modal para qualquer tipo ('uber' | 'fruits' | 'commission' | 'class')
   const modalPreview = useMemo(() => {
-    const fuel = Math.max(0, Number(form.fuelCost) || 0);
-    if (!isUberForm) {
-      const gross = Number(((Number(form.hoursOrQty) || 0) * (Number(form.unitPrice) || 0)).toFixed(2));
-      const lucroLivre = Math.max(0, Number((gross - fuel).toFixed(2)));
-      return {
-        gross,
-        fuel,
-        street: 0,
-        lucroLivreSigned: lucroLivre,
-        lucroLivre,
-        titheAndOffering: 0,
-        maintReserve: 0,
-        cleanPocket: lucroLivre
-      };
-    }
-
-    const existingLogs = Array.isArray(form.existingTankLogs) ? form.existingTankLogs : null;
-    const logsEarn = existingLogs
-      ? existingLogs.filter((l) => l.kind === 'earning').reduce((a, l) => a + Number(l.amount || 0), 0)
-      : 0;
-    const logsExp = existingLogs
-      ? existingLogs.filter((l) => l.kind === 'expense').reduce((a, l) => a + Number(l.amount || 0), 0)
-      : 0;
-
-    const typedGross = Math.max(0, Number(form.uberGrossAmount) || 0);
+    const fuelOrPurchase = Math.max(0, Number(form.fuelCost) || 0);
     const typedStreet = Math.max(0, Number(form.extraStreetCost) || 0);
 
-    const gross = Number((logsEarn + typedGross).toFixed(2));
-    const street = Number((logsExp + typedStreet).toFixed(2));
-    const lucroLivreSigned = Number((gross - fuel - street).toFixed(2));
-    const lucroLivre = Math.max(0, lucroLivreSigned);
+    let gross = 0;
+    let street = typedStreet;
 
-    const maintPct = form.enableMaintenanceReserve
-      ? Math.max(0, Math.min(50, Number(form.maintenanceReservePct) || 0))
-      : 0;
+    if (form.type === 'class') {
+      gross = Number(((Number(form.hoursOrQty) || 0) * (Number(form.unitPrice) || 0)).toFixed(2));
+      street = 0;
+    } else if (form.type === 'commission') {
+      gross = Math.max(0, Number(form.uberGrossAmount) || 0);
+    } else {
+      // 'uber' ou 'fruits'
+      const existingLogs = Array.isArray(form.existingTankLogs) ? form.existingTankLogs : null;
+      const logsEarn = existingLogs
+        ? existingLogs.filter((l) => l.kind === 'earning').reduce((a, l) => a + Number(l.amount || 0), 0)
+        : 0;
+      const logsExp = existingLogs
+        ? existingLogs.filter((l) => l.kind === 'expense').reduce((a, l) => a + Number(l.amount || 0), 0)
+        : 0;
+      gross = Number((logsEarn + Math.max(0, Number(form.uberGrossAmount) || 0)).toFixed(2));
+      street = Number((logsExp + typedStreet).toFixed(2));
+    }
+
+    const totalCost = Number((fuelOrPurchase + street).toFixed(2));
+    const lucroLivreSigned = Number((gross - totalCost).toFixed(2));
+    const lucroLivre = Math.max(0, lucroLivreSigned);
+    const roiPct = totalCost > 0 ? Math.round((lucroLivre / totalCost) * 100) : 0;
+
+    const maintPct =
+      form.type === 'uber' && form.enableMaintenanceReserve
+        ? Math.max(0, Math.min(50, Number(form.maintenanceReservePct) || 0))
+        : 0;
     const maintReserve = Number(((lucroLivre * maintPct) / 100).toFixed(2));
 
-    const tithePct =
-      couple.titheEnabled && couple.includeExtraInTithe && form.applyTitheAndOffering
-        ? Number(couple.tithePercent ?? 10)
-        : 0;
-    const offPct =
-      couple.titheEnabled && couple.includeExtraInTithe && form.applyTitheAndOffering
-        ? Number(
-            form.owner === 'partner2'
-              ? couple.partner2OfferingPercent ?? 5
-              : couple.partner1OfferingPercent ?? 5
-          )
-        : 0;
-    const titheAndOffering = Number(((lucroLivre * (tithePct + offPct)) / 100).toFixed(2));
+    let titheAndOffering = 0;
+    if (couple.titheEnabled && couple.includeExtraInTithe && form.applyTitheAndOffering && lucroLivre > 0) {
+      const tithePct = Number(couple.tithePercent ?? 10);
+      const p1OffPct = Number(couple.partner1OfferingPercent ?? 5);
+      const p2OffPct = Number(couple.partner2OfferingPercent ?? 5);
+      if (form.owner === 'joint') {
+        const sp = splitJointAmount(lucroLivre);
+        titheAndOffering = Number(
+          (((sp.p1 + sp.p2) * tithePct + sp.p1 * p1OffPct + sp.p2 * p2OffPct) / 100).toFixed(2)
+        );
+      } else {
+        const offPct = form.owner === 'partner2' ? p2OffPct : p1OffPct;
+        titheAndOffering = Number(((lucroLivre * (tithePct + offPct)) / 100).toFixed(2));
+      }
+    }
+
     const cleanPocket = Number((lucroLivre - titheAndOffering - maintReserve).toFixed(2));
 
     return {
       gross,
-      fuel,
+      fuel: fuelOrPurchase,
       street,
+      totalCost,
       lucroLivreSigned,
       lucroLivre,
+      roiPct,
       titheAndOffering,
       maintReserve,
       cleanPocket
     };
-  }, [form, isUberForm, couple]);
+  }, [form, couple]);
 
   const handleSubmit = (e) => {
     e.preventDefault();
     const autoWeek = getAutoWeekOfMonth(form.date);
 
-    if (isUberForm) {
+    // 1. UBER OU VENDA DE FRUTAS (MODELO DE LOTE / DIÁRIO)
+    if (form.type === 'uber' || form.type === 'fruits') {
+      const isFruits = form.type === 'fruits';
       if (modalPreview.fuel <= 0 && modalPreview.gross <= 0 && modalPreview.street <= 0) return;
 
       const baseLogs = Array.isArray(form.existingTankLogs) ? [...form.existingTankLogs] : [];
@@ -445,7 +520,7 @@ export default function ExtraIncomeView({
           id: `tlog-earn-${Date.now()}`,
           date: form.date,
           kind: 'earning',
-          label: `💰 Ganhos ${form.appPlatform || 'Uber'}`,
+          label: isFruits ? '🍓 Venda de Frutas' : `💰 Ganhos ${form.appPlatform || 'Uber'}`,
           amount: typedGross
         });
       }
@@ -454,31 +529,35 @@ export default function ExtraIncomeView({
           id: `tlog-exp-${Date.now() + 1}`,
           date: form.date,
           kind: 'expense',
-          label: '🍔 Gasto no dia / Merenda',
+          label: isFruits ? '🛍️ Embalagens / Entrega' : '🍔 Merenda / Rua',
           amount: typedStreet
         });
       }
 
-      const maintPct = form.enableMaintenanceReserve
-        ? Math.max(0, Number(form.maintenanceReservePct) || 0)
-        : 0;
+      const maintPct =
+        !isFruits && form.enableMaintenanceReserve
+          ? Math.max(0, Number(form.maintenanceReservePct) || 0)
+          : 0;
 
       const autoTitle =
         form.title.trim() ||
-        `Tanque ${form.appPlatform || 'Uber'} — ${formatDateBR(form.date)}`;
+        (isFruits
+          ? `Lote de Frutas — ${formatDateBR(form.date)}`
+          : `Tanque ${form.appPlatform || 'Uber'} — ${formatDateBR(form.date)}`);
 
       const draftItem = {
         ...form,
         title: autoTitle,
         weekOfMonth: autoWeek,
-        studentOrClient: form.appPlatform || 'Uber',
+        studentOrClient: isFruits ? 'Venda de Frutas (Spread)' : form.appPlatform || 'Uber',
         initialGrossAmount: 0,
         initialStreetCost: 0,
         tankLogs: baseLogs,
         fuelCost: modalPreview.fuel,
-        onlineHours: Number(form.onlineHours) > 0 ? Number(form.onlineHours) : 0,
-        tripsCount: parseInt(form.tripsCount, 10) > 0 ? parseInt(form.tripsCount, 10) : 0,
-        kmDriven: Number(form.kmDriven) > 0 ? Number(form.kmDriven) : 0,
+        purchaseCost: isFruits ? modalPreview.fuel : undefined,
+        onlineHours: !isFruits && Number(form.onlineHours) > 0 ? Number(form.onlineHours) : 0,
+        tripsCount: !isFruits && parseInt(form.tripsCount, 10) > 0 ? parseInt(form.tripsCount, 10) : 0,
+        kmDriven: !isFruits && Number(form.kmDriven) > 0 ? Number(form.kmDriven) : 0,
         maintenanceReservePct: maintPct
       };
       delete draftItem.existingTankLogs;
@@ -503,10 +582,42 @@ export default function ExtraIncomeView({
       return;
     }
 
-    // Fluxo padrão: Aulas, Vendas e Serviços
+    // 2. COMISSÕES TIKTOK & LOJAS VIRTUAIS
+    if (form.type === 'commission') {
+      if (modalPreview.gross <= 0) return;
+      const storeName = form.storePlatform || '🎵 TikTok Shop';
+      const commPayload = {
+        ...form,
+        title: form.title.trim() || `Comissão ${storeName}`,
+        storePlatform: storeName,
+        studentOrClient: storeName,
+        weekOfMonth: form.weekOfMonth || autoWeek,
+        hoursOrQty: 1,
+        unitPrice: modalPreview.gross,
+        grossAmount: modalPreview.gross,
+        fuelCost: 0,
+        extraStreetCost: modalPreview.street,
+        maintenanceReservePct: 0,
+        maintenanceReserveAmount: 0,
+        amount: modalPreview.lucroLivreSigned
+      };
+      delete commPayload.existingTankLogs;
+
+      if (editingId && onUpdateExtraIncome) {
+        onUpdateExtraIncome({ id: editingId, ...commPayload });
+      } else {
+        onAddExtraIncome(commPayload);
+      }
+
+      setIsModalOpen(false);
+      setEditingId(null);
+      return;
+    }
+
+    // 3. AULAS PARTICULARES
     if (!form.title.trim() || modalPreview.gross <= 0) return;
 
-    const stdPayload = {
+    const classPayload = {
       ...form,
       weekOfMonth: form.weekOfMonth || autoWeek,
       hoursOrQty: Number(form.hoursOrQty) || 1,
@@ -518,12 +629,12 @@ export default function ExtraIncomeView({
       maintenanceReserveAmount: 0,
       amount: modalPreview.lucroLivre
     };
-    delete stdPayload.existingTankLogs;
+    delete classPayload.existingTankLogs;
 
     if (editingId && onUpdateExtraIncome) {
-      onUpdateExtraIncome({ id: editingId, ...stdPayload });
+      onUpdateExtraIncome({ id: editingId, ...classPayload });
     } else {
-      onAddExtraIncome(stdPayload);
+      onAddExtraIncome(classPayload);
     }
 
     if (
@@ -544,28 +655,37 @@ export default function ExtraIncomeView({
     setEditingId(null);
   };
 
-  const handleOpenQuickTankBar = (tank, kind) => {
-    setQuickTankAction({
-      tankId: tank.id,
+  const handleOpenQuickBatchBar = (item, kind) => {
+    const isFruits = item.type === 'fruits';
+    setQuickBatchAction({
+      itemId: item.id,
+      itemType: item.type,
       kind,
       date: getSmartDefaultDate(),
-      label: kind === 'expense' ? '🍔 Merenda / Lanche' : `💰 Corridas ${tank.appPlatform || 'Uber'}`,
+      label:
+        kind === 'expense'
+          ? isFruits
+            ? '🛍️ Embalagens / Potes'
+            : '🍔 Merenda / Lanche'
+          : isFruits
+          ? '🍓 Venda de Frutas'
+          : `💰 Corridas ${item.appPlatform || 'Uber'}`,
       amount: ''
     });
   };
 
-  const handleSaveQuickTankLog = (e) => {
+  const handleSaveQuickBatchLog = (e) => {
     e.preventDefault();
-    if (!quickTankAction || Number(quickTankAction.amount) <= 0) return;
+    if (!quickBatchAction || Number(quickBatchAction.amount) <= 0) return;
     if (onAddUberTankLog) {
-      onAddUberTankLog(quickTankAction.tankId, {
-        date: quickTankAction.date,
-        kind: quickTankAction.kind,
-        label: quickTankAction.label,
-        amount: Number(quickTankAction.amount)
+      onAddUberTankLog(quickBatchAction.itemId, {
+        date: quickBatchAction.date,
+        kind: quickBatchAction.kind,
+        label: quickBatchAction.label,
+        amount: Number(quickBatchAction.amount)
       });
     }
-    setQuickTankAction(null);
+    setQuickBatchAction(null);
   };
 
   const handleDeleteClick = (item) => {
@@ -574,690 +694,1135 @@ export default function ExtraIncomeView({
     }
   };
 
-  return (
-    <div className="view-container">
-      {/* HEADER DA SEÇÃO */}
-      <div className="section-header card">
-        <div>
-          <h2>
-            <i className="fa-solid fa-sack-dollar"></i> Renda Extra: Uber, Aulas Particulares &amp; Vendas
-          </h2>
-          <p>
-            Cadastre o dia em que abasteceu no <strong>Uber</strong> e vá lançando seus ganhos e gastos do dia
-            (merenda, água, etc.) — o sistema calcula sozinho o <strong>Lucro Livre</strong>, Dízimo, Oferta e
-            Reserva de Manutenção de <strong>{getMonthLabel(selectedMonth)}</strong>.
-          </p>
-        </div>
-        <div className="header-btns" style={{ flexWrap: 'wrap' }}>
-          <button className="btn btn-outline" onClick={() => openModalWithType('sale')}>
-            <i className="fa-solid fa-bag-shopping"></i> + Venda / Extra
-          </button>
-          <button className="btn btn-soft" onClick={() => openModalWithType('class')}>
-            <i className="fa-solid fa-graduation-cap"></i> + Aula Particular
-          </button>
-          <button className="btn btn-primary" onClick={() => openModalWithType('uber')}>
-            <i className="fa-solid fa-gas-pump"></i> + Novo Abastecimento / Uber
-          </button>
-        </div>
-      </div>
+  const renderOwnerBadge = (owner) => (
+    <span className={`owner-badge ${owner || 'partner1'}`}>
+      {owner === 'joint'
+        ? '🏠 Casal'
+        : owner === 'partner2'
+        ? couple.partner2Name
+        : couple.partner1Name}
+    </span>
+  );
 
-      {/* 4 KPIs ESSENCIAIS DE RENDA EXTRA DO MÊS */}
-      <div className="kpi-grid">
-        <div className="kpi-card card">
-          <div className="kpi-icon emerald">
-            <i className="fa-solid fa-sack-dollar"></i>
-          </div>
-          <div className="kpi-info">
-            <span className="kpi-label">Lucro Livre (Base Limpa)</span>
-            <strong className="kpi-value">{formatCurrency(metrics.totalLucroLivre)}</strong>
-            <span className="kpi-sub">
-              Sobra limpa no bolso: <strong>{formatCurrency(metrics.totalCleanPocket)}</strong>
-              {metrics.totalFuelAndStreetCost > 0 &&
-                ` · Gas./Rua: -${formatCurrency(metrics.totalFuelAndStreetCost)}`}
-            </span>
-          </div>
-        </div>
+  // Renderizador compartilhado de Card Interativo (usado tanto p/ Tanques Uber quanto p/ Remessas de Frutas!)
+  const renderInteractiveBatchCard = (batch, mode = 'uber') => {
+    const isFruits = mode === 'fruits';
+    const split = computeItemSplitOnLucroLivre(batch);
+    const logs = Array.isArray(batch.tankLogs) ? batch.tankLogs : [];
+    const isActionOpen = quickBatchAction?.itemId === batch.id;
+    const presets = isFruits ? FRUIT_EXPENSE_PRESETS : UBER_EXPENSE_PRESETS;
 
-        <div className="kpi-card card">
-          <div className="kpi-icon teal">
-            <i className="fa-solid fa-circle-check"></i>
-          </div>
-          <div className="kpi-info">
-            <span className="kpi-label">Recebido vs. A Receber</span>
-            <strong className="kpi-value text-emerald">
-              {formatCurrency(metrics.totalReceived)}
-            </strong>
-            <span className="kpi-sub">
-              Falta receber: <strong className="text-amber">{formatCurrency(metrics.totalPending)}</strong>
-            </span>
-          </div>
-        </div>
-
-        <div className="kpi-card card">
-          <div className="kpi-icon blue">
-            <i className="fa-solid fa-car-side"></i>
-          </div>
-          <div className="kpi-info">
-            <span className="kpi-label">Uber &amp; Manutenção</span>
-            <strong className="kpi-value">
-              {formatCurrency(uberSummary.lucroLivre + metrics.totalClassesAmount)}
-            </strong>
-            <span className="kpi-sub">
-              {uberSummary.count > 0 ? (
-                <>
-                  🚗 Lucro Uber: <strong>{formatCurrency(uberSummary.lucroLivre)}</strong>
-                  {uberSummary.maintenanceReserve > 0 &&
-                    ` · 🔧 Manut.: ${formatCurrency(uberSummary.maintenanceReserve)}`}
-                </>
-              ) : (
-                <>
-                  🎓 <strong>{metrics.totalClassHours}h</strong> aulas
-                </>
-              )}
-            </span>
-          </div>
-        </div>
-
-        <div className="kpi-card card">
-          <div className="kpi-icon rose">
-            <i className="fa-solid fa-hands-praying"></i>
-          </div>
-          <div className="kpi-info">
-            <span className="kpi-label">Dízimo + Oferta (sobre Lucro Livre)</span>
-            <strong className="kpi-value">{formatCurrency(metrics.totalConsecrated)}</strong>
-            <span className="kpi-sub">
-              Dízimo: {formatCurrency(metrics.totalTithe)} · Oferta:{' '}
-              {formatCurrency(metrics.totalOffering)}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* DIÁRIO INTERATIVO DOS TANQUES DE UBER DO MÊS */}
-      {!isJointFilter && (
-        <div
-          className="card"
-          style={{
-            marginBottom: '20px',
-            borderLeft: '4px solid var(--primary)',
-            background: 'var(--bg-card)'
-          }}
-        >
-          <div className="card-header flex-between wrap" style={{ marginBottom: '12px' }}>
-            <div>
-              <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <i className="fa-solid fa-car-side" style={{ color: 'var(--primary)' }}></i>
-                Meus Abastecimentos &amp; Giros de Uber — {getMonthLabel(selectedMonth)}
-              </h3>
-              <p className="card-subtitle">
-                1º Cadastre o abastecimento · 2º Vá somando quanto recebeu e seus gastos do dia (merenda, água) com 1 clique!
-              </p>
-            </div>
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-              {uberSummary.pendingMaintenanceTransfer > 0 && onTransferUberMaintenanceToGoal && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-soft"
-                  onClick={() =>
-                    onTransferUberMaintenanceToGoal(
-                      selectedMonth,
-                      uberSummary.pendingMaintenanceTransfer
-                    )
-                  }
-                >
-                  <i className="fa-solid fa-piggy-bank"></i> Guardar{' '}
-                  {formatCurrency(uberSummary.pendingMaintenanceTransfer)} na Caixinha de Manutenção
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                onClick={() => openModalWithType('uber')}
-              >
-                <i className="fa-solid fa-gas-pump"></i> + Abasteci Hoje
-              </button>
-            </div>
-          </div>
-
-          {monthUberTanks.length === 0 ? (
-            <div
+    return (
+      <div
+        key={batch.id}
+        style={{
+          padding: '14px 16px',
+          borderRadius: '14px',
+          background: 'var(--bg-subtle)',
+          border: batch.tankClosed
+            ? '1px solid var(--border-color)'
+            : '1.5px solid var(--primary)'
+        }}
+      >
+        <div className="flex-between wrap" style={{ gap: '10px', marginBottom: '10px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <span
+              className="badge-pill badge-emerald"
               style={{
-                padding: '18px',
-                borderRadius: '12px',
-                background: 'var(--bg-subtle)',
-                border: '1px dashed var(--border-color)',
-                textAlign: 'center',
-                color: 'var(--text-muted)',
-                fontSize: '13.5px'
+                background: batch.tankClosed ? 'var(--border-color)' : undefined,
+                color: batch.tankClosed ? 'var(--text-secondary)' : undefined
               }}
             >
-              Nenhum abastecimento de Uber lançado em <strong>{getMonthLabel(selectedMonth)}</strong>.
-              Clique em <strong>&quot;+ Abasteci Hoje&quot;</strong> para abrir um tanque e acompanhar seu lucro!
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              {monthUberTanks.map((tank) => {
-                const split = computeItemSplitOnLucroLivre(tank);
-                const logs = Array.isArray(tank.tankLogs) ? tank.tankLogs : [];
-                const isActionOpen = quickTankAction?.tankId === tank.id;
+              {batch.tankClosed
+                ? isFruits
+                  ? '✅ Remessa Finalizada'
+                  : '✅ Tanque Fechado'
+                : isFruits
+                ? '🍓 Vendendo'
+                : '🟢 Tanque Ativo'}
+            </span>
+            <strong style={{ fontSize: '15px' }}>
+              {isFruits
+                ? `${batch.title} · Compra ${formatDateBR(batch.date)}`
+                : `⛽ Abastecido em ${formatDateBR(batch.date)}`}{' '}
+              <small style={{ fontWeight: 500, color: 'var(--text-muted)' }}>
+                ({batch.weekOfMonth})
+              </small>
+            </strong>
+            {renderOwnerBadge(batch.owner)}
+          </div>
 
-                return (
-                  <div
-                    key={tank.id}
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => handleOpenQuickBatchBar(batch, 'earning')}
+            >
+              <i className="fa-solid fa-plus"></i>{' '}
+              {isFruits ? 'Somar Venda' : 'Quanto Recebi'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline"
+              onClick={() => handleOpenQuickBatchBar(batch, 'expense')}
+            >
+              <i className={`fa-solid ${isFruits ? 'fa-box-open' : 'fa-burger'}`}></i>{' '}
+              {isFruits ? '- Embalagem / Custo' : '- Merenda / Rua'}
+            </button>
+            {onToggleUberTankClosed && (
+              <button
+                type="button"
+                className="btn btn-sm btn-soft"
+                onClick={() => onToggleUberTankClosed(batch.id)}
+              >
+                {batch.tankClosed
+                  ? 'Reabrir'
+                  : isFruits
+                  ? '✓ Fechar Lote'
+                  : '✓ Fechar Tanque'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="icon-btn"
+              title="Editar dados"
+              onClick={() => openEditModal(batch)}
+            >
+              <i className="fa-solid fa-pencil"></i>
+            </button>
+            <button
+              type="button"
+              className="icon-btn danger"
+              title="Excluir"
+              onClick={() => handleDeleteClick(batch)}
+            >
+              <i className="fa-solid fa-trash"></i>
+            </button>
+          </div>
+        </div>
+
+        {/* 4 INDICADORES EM TEMPO REAL DO LOTE / TANQUE */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))',
+            gap: '8px',
+            padding: '10px 12px',
+            borderRadius: '10px',
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border-color)'
+          }}
+        >
+          <div>
+            <small style={{ color: 'var(--text-muted)', display: 'block', fontSize: '11px' }}>
+              {isFruits ? '🛒 Compra das Frutas' : '⛽ Abastecimento'}
+            </small>
+            <strong className="text-amber">- {formatCurrency(split.fuelCost)}</strong>
+          </div>
+          <div>
+            <small style={{ color: 'var(--text-muted)', display: 'block', fontSize: '11px' }}>
+              {isFruits ? '🛍️ Embalagens / Extras' : '🍔 Gastos / Merendas'}
+            </small>
+            <strong className="text-amber">- {formatCurrency(split.streetCost)}</strong>
+          </div>
+          <div>
+            <small style={{ color: 'var(--text-muted)', display: 'block', fontSize: '11px' }}>
+              {isFruits ? '💰 Total Vendido' : '💰 Total Recebido'}
+            </small>
+            <strong className="text-emerald">+ {formatCurrency(split.rawGross)}</strong>
+          </div>
+          <div>
+            <small style={{ color: 'var(--text-muted)', display: 'block', fontSize: '11px' }}>
+              {isFruits ? '✨ Lucro no Spread' : '✨ Lucro Livre'}
+            </small>
+            <strong
+              className={split.lucroLivreSigned < 0 ? 'text-amber' : 'text-emerald'}
+              style={{ fontSize: '15.5px' }}
+            >
+              {split.lucroLivreSigned < 0
+                ? `Falta recuperar ${formatCurrency(Math.abs(split.lucroLivreSigned))}`
+                : `${formatCurrency(split.lucroLivre)}${
+                    isFruits && split.roiPct > 0 ? ` (+${split.roiPct}%)` : ''
+                  }`}
+            </strong>
+          </div>
+        </div>
+
+        {/* DIVISÃO SOBRE O LUCRO LIVRE / SPREAD */}
+        {split.lucroLivre > 0 && (
+          <div
+            style={{
+              marginTop: '8px',
+              fontSize: '12px',
+              color: 'var(--text-secondary)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '8px'
+            }}
+          >
+            <span>
+              Sobre o {isFruits ? 'Spread' : 'Lucro Livre'} ({formatCurrency(split.lucroLivre)}):{' '}
+              {split.totalConsecrated > 0 && (
+                <>
+                  🙏 Dízimo ({formatCurrency(split.tithe)}) + Oferta (
+                  {formatCurrency(split.offering)}){' '}
+                </>
+              )}
+              {!isFruits && split.maintenanceReserve > 0 && (
+                <>
+                  · 🔧 Manutenção {split.maintenanceReservePct}% (
+                  {formatCurrency(split.maintenanceReserve)})
+                </>
+              )}
+            </span>
+            <strong className="text-emerald">
+              Sobra Limpa: {formatCurrency(split.finalCleanPocket)}
+            </strong>
+          </div>
+        )}
+
+        {/* BARRA RÁPIDA INLINE */}
+        {isActionOpen && (
+          <form
+            onSubmit={handleSaveQuickBatchLog}
+            style={{
+              marginTop: '10px',
+              padding: '10px 12px',
+              borderRadius: '10px',
+              background: 'var(--bg-card)',
+              border: '1.5px solid var(--primary)'
+            }}
+          >
+            {quickBatchAction.kind === 'expense' && (
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '8px' }}>
+                {presets.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`btn btn-sm ${
+                      quickBatchAction.label === preset ? 'btn-primary' : 'btn-outline'
+                    }`}
+                    style={{ padding: '3px 9px', fontSize: '11.5px' }}
+                    onClick={() =>
+                      setQuickBatchAction((prev) => ({ ...prev, label: preset }))
+                    }
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '135px 1fr 130px auto',
+                gap: '8px',
+                alignItems: 'end'
+              }}
+            >
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label htmlFor={`qlog-date-${batch.id}`} style={{ fontSize: '11px' }}>
+                  Dia
+                </label>
+                <input
+                  id={`qlog-date-${batch.id}`}
+                  type="date"
+                  required
+                  value={quickBatchAction.date}
+                  onChange={(e) =>
+                    setQuickBatchAction((prev) => ({ ...prev, date: e.target.value }))
+                  }
+                  style={{ padding: '6px 8px', fontSize: '12.5px' }}
+                />
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label htmlFor={`qlog-label-${batch.id}`} style={{ fontSize: '11px' }}>
+                  {quickBatchAction.kind === 'expense'
+                    ? 'Qual foi o custo?'
+                    : isFruits
+                    ? 'Cliente / Fruta vendida (opcional)'
+                    : 'Descrição (opcional)'}
+                </label>
+                <input
+                  id={`qlog-label-${batch.id}`}
+                  type="text"
+                  value={quickBatchAction.label}
+                  onChange={(e) =>
+                    setQuickBatchAction((prev) => ({ ...prev, label: e.target.value }))
+                  }
+                  style={{ padding: '6px 8px', fontSize: '12.5px' }}
+                />
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label htmlFor={`qlog-amt-${batch.id}`} style={{ fontSize: '11px' }}>
+                  Valor (R$) *
+                </label>
+                <CurrencyInput
+                  id={`qlog-amt-${batch.id}`}
+                  required
+                  placeholder="0,00"
+                  value={quickBatchAction.amount}
+                  onChange={(e) =>
+                    setQuickBatchAction((prev) => ({ ...prev, amount: e.target.value }))
+                  }
+                  style={{ padding: '6px 8px', fontSize: '13px', fontWeight: 700 }}
+                />
+              </div>
+
+              <div style={{ display: 'flex', gap: '6px' }}>
+                <button type="submit" className="btn btn-sm btn-primary">
+                  Salvar
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline"
+                  onClick={() => setQuickBatchAction(null)}
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+
+        {/* HISTÓRICO DE PÍLULAS DO LOTE / TANQUE */}
+        {logs.length > 0 && (
+          <div style={{ marginTop: '10px', display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+            {logs.map((lg) => (
+              <span
+                key={lg.id}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '4px 9px',
+                  borderRadius: '999px',
+                  fontSize: '11.5px',
+                  background: 'var(--bg-card)',
+                  border: '1px solid var(--border-color)'
+                }}
+              >
+                <small style={{ color: 'var(--text-muted)' }}>
+                  {formatDateBR(lg.date).slice(0, 5)}
+                </small>
+                <span>{lg.label}</span>
+                <strong className={lg.kind === 'expense' ? 'text-amber' : 'text-emerald'}>
+                  {lg.kind === 'expense' ? '-' : '+'}
+                  {formatCurrency(lg.amount)}
+                </strong>
+                {onRemoveUberTankLog && (
+                  <button
+                    type="button"
+                    title="Remover este item"
+                    onClick={() => onRemoveUberTankLog(batch.id, lg.id)}
                     style={{
-                      padding: '14px 16px',
-                      borderRadius: '14px',
-                      background: 'var(--bg-subtle)',
-                      border: tank.tankClosed
-                        ? '1px solid var(--border-color)'
-                        : '1.5px solid var(--primary)'
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'var(--text-muted)',
+                      cursor: 'pointer',
+                      padding: '0 2px',
+                      fontSize: '13px',
+                      lineHeight: 1
                     }}
                   >
-                    {/* TOPO DO TANQUE */}
-                    <div className="flex-between wrap" style={{ gap: '10px', marginBottom: '10px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                        <span
-                          className="badge-pill badge-emerald"
-                          style={{
-                            background: tank.tankClosed ? 'var(--border-color)' : undefined,
-                            color: tank.tankClosed ? 'var(--text-secondary)' : undefined
-                          }}
-                        >
-                          {tank.tankClosed ? '✅ Tanque Fechado' : '🟢 Tanque Ativo'}
-                        </span>
-                        <strong style={{ fontSize: '15px' }}>
-                          ⛽ Abastecido em {formatDateBR(tank.date)} ({tank.weekOfMonth})
-                        </strong>
-                        <small style={{ color: 'var(--text-muted)' }}>
-                          {tank.appPlatform || 'Uber'}
-                          {tank.kmDriven > 0 && ` · ${tank.kmDriven} km`}
-                          {tank.onlineHours > 0 && ` · ${tank.onlineHours}h`}
-                        </small>
-                      </div>
+                    ×
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
 
-                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-primary"
-                          onClick={() => handleOpenQuickTankBar(tank, 'earning')}
-                        >
-                          <i className="fa-solid fa-plus"></i> Quanto Recebi
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline"
-                          onClick={() => handleOpenQuickTankBar(tank, 'expense')}
-                        >
-                          <i className="fa-solid fa-burger"></i> - Merenda / Gasto do Dia
-                        </button>
-                        {onToggleUberTankClosed && (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-soft"
-                            title={
-                              tank.tankClosed
-                                ? 'Reabrir tanque para novos lançamentos'
-                                : 'Marcar que o combustível deste tanque acabou'
-                            }
-                            onClick={() => onToggleUberTankClosed(tank.id)}
-                          >
-                            {tank.tankClosed ? 'Reabrir' : '✓ Fechar Tanque'}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          title="Editar dados do abastecimento"
-                          onClick={() => openEditModal(tank)}
-                        >
-                          <i className="fa-solid fa-pencil"></i>
-                        </button>
-                      </div>
+  return (
+    <div className="view-container">
+      {/* HEADER DA SEÇÃO + BOTÕES DE LANÇAMENTO RÁPIDO */}
+      <div className="section-header card" style={{ marginBottom: '14px' }}>
+        <div>
+          <h2>
+            <i className="fa-solid fa-sack-dollar"></i> Central de Renda Extra &amp; Negócios do Casal
+          </h2>
+          <p>
+            Acompanhe separadamente seus ganhos com <strong>Uber</strong>,{' '}
+            <strong>Venda de Frutas (Spread)</strong>, <strong>Comissões TikTok/Lojas</strong> e{' '}
+            <strong>Aulas Particulares</strong> em <strong>{getMonthLabel(selectedMonth)}</strong>.
+          </p>
+        </div>
+        <div className="header-btns" style={{ flexWrap: 'wrap', gap: '8px' }}>
+          <button className="btn btn-outline" onClick={() => openModalWithType('class')}>
+            <i className="fa-solid fa-graduation-cap"></i> + Aula
+          </button>
+          <button className="btn btn-outline" onClick={() => openModalWithType('commission')}>
+            <i className="fa-solid fa-mobile-screen-button"></i> + TikTok / Comissão
+          </button>
+          <button className="btn btn-soft" onClick={() => openModalWithType('fruits')}>
+            <i className="fa-solid fa-apple-whole"></i> + Frutas (Spread)
+          </button>
+          <button className="btn btn-primary" onClick={() => openModalWithType('uber')}>
+            <i className="fa-solid fa-gas-pump"></i> + Uber / Tanque
+          </button>
+        </div>
+      </div>
+
+      {/* BARRA DE 5 SUB-ABAS DEDICADAS */}
+      <div
+        className="card"
+        style={{
+          padding: '8px 10px',
+          marginBottom: '18px',
+          display: 'flex',
+          gap: '8px',
+          flexWrap: 'wrap',
+          alignItems: 'center'
+        }}
+      >
+        {[
+          { id: 'overview', label: '📊 Visão Geral', count: monthItems.length },
+          { id: 'fruits', label: '🍓 Venda de Frutas', count: monthFruitBatches.length },
+          { id: 'commissions', label: '📱 TikTok & Comissões', count: monthCommissions.length },
+          { id: 'classes', label: '🎓 Aulas Particulares', count: monthClasses.length },
+          { id: 'uber', label: '🚗 Uber & Tanques', count: monthUberTanks.length }
+        ].map((tab) => {
+          const isActive = activeSubTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveSubTab(tab.id)}
+              className={`btn btn-sm ${isActive ? 'btn-primary' : 'btn-outline'}`}
+              style={{
+                borderRadius: '999px',
+                padding: '7px 14px',
+                fontSize: '13px',
+                fontWeight: isActive ? 700 : 600,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '7px'
+              }}
+            >
+              <span>{tab.label}</span>
+              <span
+                style={{
+                  fontSize: '11px',
+                  padding: '1px 7px',
+                  borderRadius: '999px',
+                  background: isActive ? 'rgba(255,255,255,0.22)' : 'var(--bg-subtle)',
+                  color: isActive ? '#fff' : 'var(--text-secondary)'
+                }}
+              >
+                {tab.count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* =========================================================
+          SUB-ABA 1: VISÃO GERAL CONSOLIDADA
+         ========================================================= */}
+      {activeSubTab === 'overview' && (
+        <>
+          <div className="kpi-grid">
+            <div className="kpi-card card">
+              <div className="kpi-icon emerald">
+                <i className="fa-solid fa-sack-dollar"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Lucro Livre Total do Mês</span>
+                <strong className="kpi-value">{formatCurrency(metrics.totalLucroLivre)}</strong>
+                <span className="kpi-sub">
+                  Sobra limpa no bolso: <strong>{formatCurrency(metrics.totalCleanPocket)}</strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="kpi-card card">
+              <div className="kpi-icon teal">
+                <i className="fa-solid fa-circle-check"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Já Recebido vs. Pendente</span>
+                <strong className="kpi-value text-emerald">
+                  {formatCurrency(metrics.totalReceived)}
+                </strong>
+                <span className="kpi-sub">
+                  A receber / sacar:{' '}
+                  <strong className="text-amber">{formatCurrency(metrics.totalPending)}</strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="kpi-card card">
+              <div className="kpi-icon blue">
+                <i className="fa-solid fa-store"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Frutas + TikTok + Aulas</span>
+                <strong className="kpi-value">
+                  {formatCurrency(
+                    fruitsSummary.lucroLivre +
+                      commissionsSummary.lucroLivre +
+                      classesSummary.lucroLivre
+                  )}
+                </strong>
+                <span className="kpi-sub">
+                  🍓 {formatCurrency(fruitsSummary.lucroLivre)} · 📱{' '}
+                  {formatCurrency(commissionsSummary.lucroLivre)} · 🎓{' '}
+                  {formatCurrency(classesSummary.lucroLivre)}
+                </span>
+              </div>
+            </div>
+
+            <div className="kpi-card card">
+              <div className="kpi-icon rose">
+                <i className="fa-solid fa-hands-praying"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Dízimo + Oferta (sobre Lucro Livre)</span>
+                <strong className="kpi-value">{formatCurrency(metrics.totalConsecrated)}</strong>
+                <span className="kpi-sub">
+                  Dízimo: {formatCurrency(metrics.totalTithe)} · Oferta:{' '}
+                  {formatCurrency(metrics.totalOffering)}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* ATALHOS VISUAIS DAS 4 FONTES DE RENDA */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(215px, 1fr))',
+              gap: '12px',
+              marginBottom: '20px'
+            }}
+          >
+            {[
+              {
+                tab: 'fruits',
+                title: '🍓 Venda de Frutas (Spread)',
+                val: fruitsSummary.lucroLivre,
+                sub:
+                  fruitsSummary.count > 0
+                    ? `Vendido ${formatCurrency(fruitsSummary.totalSales)} − Custo ${formatCurrency(
+                        fruitsSummary.totalCost
+                      )}`
+                    : 'Clique para abrir remessa de frutas'
+              },
+              {
+                tab: 'commissions',
+                title: '📱 TikTok & Lojas Virtuais',
+                val: commissionsSummary.lucroLivre,
+                sub:
+                  commissionsSummary.pending > 0
+                    ? `Sacado ${formatCurrency(commissionsSummary.received)} · Pendente ${formatCurrency(
+                        commissionsSummary.pending
+                      )}`
+                    : `${commissionsSummary.count} comissões no mês`
+              },
+              {
+                tab: 'classes',
+                title: '🎓 Aulas Particulares',
+                val: classesSummary.lucroLivre,
+                sub: `${classesSummary.totalHours}h ministradas no mês`
+              },
+              {
+                tab: 'uber',
+                title: '🚗 Uber & Tanques',
+                val: uberSummary.lucroLivre,
+                sub:
+                  uberSummary.maintenanceReserve > 0
+                    ? `Manut. separada: ${formatCurrency(uberSummary.maintenanceReserve)}`
+                    : `${uberSummary.count} abastecimento(s) no mês`
+              }
+            ].map((card) => (
+              <div
+                key={card.tab}
+                className="card"
+                onClick={() => setActiveSubTab(card.tab)}
+                style={{
+                  padding: '14px 16px',
+                  cursor: 'pointer',
+                  border: '1px solid var(--border-color)',
+                  transition: 'transform 0.15s ease'
+                }}
+              >
+                <div className="flex-between" style={{ marginBottom: '4px' }}>
+                  <strong style={{ fontSize: '13.5px' }}>{card.title}</strong>
+                  <i className="fa-solid fa-arrow-right" style={{ fontSize: '12px', color: 'var(--primary)' }}></i>
+                </div>
+                <div className="text-emerald" style={{ fontSize: '19px', fontWeight: 800 }}>
+                  {formatCurrency(card.val)}
+                </div>
+                <small style={{ color: 'var(--text-muted)', fontSize: '11.5px' }}>{card.sub}</small>
+              </div>
+            ))}
+          </div>
+
+          {/* PRODUÇÃO POR SEMANA */}
+          <div className="card">
+            <div className="card-header flex-between wrap">
+              <div>
+                <h3>
+                  <i className="fa-solid fa-calendar-week"></i> Produção por Semana —{' '}
+                  {getMonthLabel(selectedMonth)}
+                </h3>
+                <p className="card-subtitle">
+                  Clique em uma semana abaixo para filtrar os ganhos daquela semana específica
+                </p>
+              </div>
+              {selectedWeek !== 'all' && (
+                <button className="btn btn-sm btn-soft" onClick={() => setSelectedWeek('all')}>
+                  <i className="fa-solid fa-filter-circle-xmark"></i> Mostrando {selectedWeek} — Ver Mês
+                  Inteiro
+                </button>
+              )}
+            </div>
+
+            <div className="weeks-grid">
+              {weeklySummary.map((w) => {
+                const isSelected = selectedWeek === w.weekLabel;
+                const totalCostsShown = Number(
+                  (w.weeklyFuel + w.itemFuel + w.itemStreetCost).toFixed(2)
+                );
+                return (
+                  <div
+                    key={w.weekLabel}
+                    className={`week-card ${isSelected ? 'active' : ''}`}
+                    onClick={() => setSelectedWeek(isSelected ? 'all' : w.weekLabel)}
+                  >
+                    <div className="week-card-top">
+                      <strong>{w.weekLabel}</strong>
+                      <span className="badge-pill badge-emerald">
+                        {w.count} {w.count === 1 ? 'item' : 'itens'}
+                      </span>
                     </div>
-
-                    {/* RESUMO MATEMÁTICO EM TEMPO REAL DO TANQUE */}
-                    <div
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
-                        gap: '8px',
-                        padding: '10px 12px',
-                        borderRadius: '10px',
-                        background: 'var(--bg-card)',
-                        border: '1px solid var(--border-color)'
-                      }}
-                    >
-                      <div>
-                        <small style={{ color: 'var(--text-muted)', display: 'block', fontSize: '11px' }}>
-                          ⛽ Abastecimento
-                        </small>
-                        <strong className="text-amber">- {formatCurrency(split.fuelCost)}</strong>
+                    <div className="week-card-total">{formatCurrency(w.total)}</div>
+                    {totalCostsShown > 0 && (
+                      <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginBottom: '4px' }}>
+                        Bruto: {formatCurrency(w.gross)} − Custos: {formatCurrency(totalCostsShown)}
                       </div>
-                      <div>
-                        <small style={{ color: 'var(--text-muted)', display: 'block', fontSize: '11px' }}>
-                          🍔 Gastos / Merendas
-                        </small>
-                        <strong className="text-amber">- {formatCurrency(split.streetCost)}</strong>
-                      </div>
-                      <div>
-                        <small style={{ color: 'var(--text-muted)', display: 'block', fontSize: '11px' }}>
-                          💰 Total Recebido
-                        </small>
-                        <strong className="text-emerald">+ {formatCurrency(split.rawGross)}</strong>
-                      </div>
-                      <div>
-                        <small style={{ color: 'var(--text-muted)', display: 'block', fontSize: '11px' }}>
-                          ✨ Lucro Livre
-                        </small>
-                        <strong
-                          className={split.lucroLivreSigned < 0 ? 'text-amber' : 'text-emerald'}
-                          style={{ fontSize: '15.5px' }}
-                        >
-                          {split.lucroLivreSigned < 0
-                            ? `Falta cobrir ${formatCurrency(Math.abs(split.lucroLivreSigned))}`
-                            : formatCurrency(split.lucroLivre)}
-                        </strong>
-                      </div>
+                    )}
+                    <div className="week-card-sub">
+                      <span className="text-emerald">Recebido: {formatCurrency(w.received)}</span>
+                      {w.pending > 0 && (
+                        <span className="text-amber">Pendente: {formatCurrency(w.pending)}</span>
+                      )}
                     </div>
-
-                    {/* DIVISÃO SOBRE O LUCRO LIVRE (DÍZIMO + OFERTA + MANUTENÇÃO + SOBRA FINAL) */}
-                    {split.lucroLivre > 0 && (
-                      <div
-                        style={{
-                          marginTop: '8px',
-                          fontSize: '12px',
-                          color: 'var(--text-secondary)',
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          flexWrap: 'wrap',
-                          gap: '8px'
-                        }}
-                      >
-                        <span>
-                          Calculado sobre o Lucro Livre ({formatCurrency(split.lucroLivre)}):{' '}
-                          {split.totalConsecrated > 0 && (
-                            <>
-                              🙏 Dízimo ({formatCurrency(split.tithe)}) + Oferta (
-                              {formatCurrency(split.offering)}){' '}
-                            </>
-                          )}
-                          {split.maintenanceReserve > 0 && (
-                            <>
-                              · 🔧 Manutenção {split.maintenanceReservePct}% (
-                              {formatCurrency(split.maintenanceReserve)})
-                            </>
-                          )}
-                        </span>
-                        <strong className="text-emerald">
-                          Disponível Livre no Bolso: {formatCurrency(split.finalCleanPocket)}
-                        </strong>
-                      </div>
-                    )}
-
-                    {/* BARRA RÁPIDA INLINE PARA ADICIONAR GANHO OU MERENDA EM 2 SEGUNDOS */}
-                    {isActionOpen && (
-                      <form
-                        onSubmit={handleSaveQuickTankLog}
-                        style={{
-                          marginTop: '10px',
-                          padding: '10px 12px',
-                          borderRadius: '10px',
-                          background: 'var(--bg-card)',
-                          border: '1.5px solid var(--primary)'
-                        }}
-                      >
-                        {quickTankAction.kind === 'expense' && (
-                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '8px' }}>
-                            {STREET_EXPENSE_PRESETS.map((preset) => (
-                              <button
-                                key={preset}
-                                type="button"
-                                className={`btn btn-sm ${
-                                  quickTankAction.label === preset ? 'btn-primary' : 'btn-outline'
-                                }`}
-                                style={{ padding: '3px 9px', fontSize: '11.5px' }}
-                                onClick={() =>
-                                  setQuickTankAction((prev) => ({ ...prev, label: preset }))
-                                }
-                              >
-                                {preset}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-
-                        <div
-                          style={{
-                            display: 'grid',
-                            gridTemplateColumns: '135px 1fr 130px auto',
-                            gap: '8px',
-                            alignItems: 'end'
-                          }}
-                        >
-                          <div className="form-group" style={{ marginBottom: 0 }}>
-                            <label htmlFor={`qlog-date-${tank.id}`} style={{ fontSize: '11px' }}>
-                              Dia
-                            </label>
-                            <input
-                              id={`qlog-date-${tank.id}`}
-                              type="date"
-                              required
-                              value={quickTankAction.date}
-                              onChange={(e) =>
-                                setQuickTankAction((prev) => ({ ...prev, date: e.target.value }))
-                              }
-                              style={{ padding: '6px 8px', fontSize: '12.5px' }}
-                            />
-                          </div>
-
-                          <div className="form-group" style={{ marginBottom: 0 }}>
-                            <label htmlFor={`qlog-label-${tank.id}`} style={{ fontSize: '11px' }}>
-                              {quickTankAction.kind === 'expense'
-                                ? 'O que foi o gasto?'
-                                : 'Descrição (opcional)'}
-                            </label>
-                            <input
-                              id={`qlog-label-${tank.id}`}
-                              type="text"
-                              value={quickTankAction.label}
-                              placeholder={
-                                quickTankAction.kind === 'expense'
-                                  ? 'Ex: Merenda, Água, Café...'
-                                  : 'Ex: Corridas do período...'
-                              }
-                              onChange={(e) =>
-                                setQuickTankAction((prev) => ({ ...prev, label: e.target.value }))
-                              }
-                              style={{ padding: '6px 8px', fontSize: '12.5px' }}
-                            />
-                          </div>
-
-                          <div className="form-group" style={{ marginBottom: 0 }}>
-                            <label htmlFor={`qlog-amt-${tank.id}`} style={{ fontSize: '11px' }}>
-                              Valor (R$) *
-                            </label>
-                            <CurrencyInput
-                              id={`qlog-amt-${tank.id}`}
-                              required
-                              placeholder="0,00"
-                              value={quickTankAction.amount}
-                              onChange={(e) =>
-                                setQuickTankAction((prev) => ({ ...prev, amount: e.target.value }))
-                              }
-                              style={{ padding: '6px 8px', fontSize: '13px', fontWeight: 700 }}
-                            />
-                          </div>
-
-                          <div style={{ display: 'flex', gap: '6px' }}>
-                            <button type="submit" className="btn btn-sm btn-primary">
-                              Salvar
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-outline"
-                              onClick={() => setQuickTankAction(null)}
-                            >
-                              Cancelar
-                            </button>
-                          </div>
-                        </div>
-                      </form>
-                    )}
-
-                    {/* HISTÓRICO DE ITENS LANÇADOS NESSE TANQUE */}
-                    {logs.length > 0 && (
-                      <div
-                        style={{
-                          marginTop: '10px',
-                          display: 'flex',
-                          flexWrap: 'wrap',
-                          gap: '6px'
-                        }}
-                      >
-                        {logs.map((lg) => (
-                          <span
-                            key={lg.id}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '6px',
-                              padding: '4px 9px',
-                              borderRadius: '999px',
-                              fontSize: '11.5px',
-                              background: 'var(--bg-card)',
-                              border: '1px solid var(--border-color)'
-                            }}
-                          >
-                            <small style={{ color: 'var(--text-muted)' }}>
-                              {formatDateBR(lg.date).slice(0, 5)}
-                            </small>
-                            <span>{lg.label}</span>
-                            <strong className={lg.kind === 'expense' ? 'text-amber' : 'text-emerald'}>
-                              {lg.kind === 'expense' ? '-' : '+'}
-                              {formatCurrency(lg.amount)}
-                            </strong>
-                            {onRemoveUberTankLog && (
-                              <button
-                                type="button"
-                                title="Remover este lançamento do tanque"
-                                onClick={() => onRemoveUberTankLog(tank.id, lg.id)}
-                                style={{
-                                  border: 'none',
-                                  background: 'transparent',
-                                  color: 'var(--text-muted)',
-                                  cursor: 'pointer',
-                                  padding: '0 2px',
-                                  fontSize: '13px',
-                                  lineHeight: 1
-                                }}
-                              >
-                                ×
-                              </button>
-                            )}
-                          </span>
-                        ))}
-                      </div>
-                    )}
                   </div>
                 );
               })}
             </div>
-          )}
-        </div>
+          </div>
+        </>
       )}
 
-      {/* VISÃO POR SEMANA DO MÊS (CLICÁVEL PARA FILTRAR) */}
-      <div className="card">
-        <div className="card-header flex-between wrap">
-          <div>
-            <h3>
-              <i className="fa-solid fa-calendar-week"></i> Produção por Semana —{' '}
-              {getMonthLabel(selectedMonth)}
-            </h3>
-            <p className="card-subtitle">
-              Cada tanque fica na semana do dia em que você abasteceu. Clique em uma semana para filtrar!
-            </p>
-          </div>
-          {selectedWeek !== 'all' && (
-            <button
-              className="btn btn-sm btn-soft"
-              onClick={() => setSelectedWeek('all')}
-            >
-              <i className="fa-solid fa-filter-circle-xmark"></i> Mostrando {selectedWeek} — Ver Mês
-              Inteiro
-            </button>
-          )}
-        </div>
+      {/* =========================================================
+          SUB-ABA 2: VENDA DE FRUTAS (SPREAD COMPRA x VENDA)
+         ========================================================= */}
+      {activeSubTab === 'fruits' && (
+        <>
+          <div className="kpi-grid">
+            <div className="kpi-card card">
+              <div className="kpi-icon amber">
+                <i className="fa-solid fa-basket-shopping"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Custo das Frutas &amp; Embalagens</span>
+                <strong className="kpi-value text-amber">
+                  {formatCurrency(fruitsSummary.totalCost)}
+                </strong>
+                <span className="kpi-sub">
+                  Frutas: {formatCurrency(fruitsSummary.purchaseCost)}
+                  {fruitsSummary.extraCost > 0 &&
+                    ` · Embal./Entr.: ${formatCurrency(fruitsSummary.extraCost)}`}
+                </span>
+              </div>
+            </div>
 
-        <div className="weeks-grid">
-          {weeklySummary.map((w, idx) => {
-            const isSelected = selectedWeek === w.weekLabel;
-            const fuelInputId = `week-fuel-${idx}`;
-            const totalCostsShown = Number(
-              (w.weeklyFuel + w.itemFuel + w.itemStreetCost).toFixed(2)
-            );
-            return (
-              <div
-                key={w.weekLabel}
-                className={`week-card ${isSelected ? 'active' : ''}`}
-                onClick={() => setSelectedWeek(isSelected ? 'all' : w.weekLabel)}
+            <div className="kpi-card card">
+              <div className="kpi-icon teal">
+                <i className="fa-solid fa-cash-register"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Total Bruto Vendido</span>
+                <strong className="kpi-value">{formatCurrency(fruitsSummary.totalSales)}</strong>
+                <span className="kpi-sub">{fruitsSummary.count} remessa(s) no mês</span>
+              </div>
+            </div>
+
+            <div className="kpi-card card">
+              <div className="kpi-icon emerald">
+                <i className="fa-solid fa-chart-line"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Lucro Livre no Spread</span>
+                <strong className="kpi-value text-emerald">
+                  {formatCurrency(fruitsSummary.lucroLivre)}
+                </strong>
+                <span className="kpi-sub">
+                  Retorno s/ custo (ROI): <strong>+{fruitsSummary.roiPct}%</strong> · Margem:{' '}
+                  {fruitsSummary.marginPct}%
+                </span>
+              </div>
+            </div>
+
+            <div className="kpi-card card">
+              <div className="kpi-icon rose">
+                <i className="fa-solid fa-hands-praying"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Primícias sobre o Spread</span>
+                <strong className="kpi-value">
+                  {formatCurrency(
+                    monthFruitBatches.reduce(
+                      (a, b) => a + computeItemSplitOnLucroLivre(b).totalConsecrated,
+                      0
+                    )
+                  )}
+                </strong>
+                <span className="kpi-sub">Calculado apenas sobre o lucro das frutas</span>
+              </div>
+            </div>
+          </div>
+
+          <div
+            className="card"
+            style={{
+              marginBottom: '20px',
+              borderLeft: '4px solid var(--primary)',
+              background: 'var(--bg-card)'
+            }}
+          >
+            <div className="card-header flex-between wrap" style={{ marginBottom: '12px' }}>
+              <div>
+                <h3>🍓 Remessas / Compras de Frutas — {getMonthLabel(selectedMonth)}</h3>
+                <p className="card-subtitle">
+                  Registre quanto pagou comprando as frutas e vá somando as vendas para acompanhar seu lucro no spread!
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => openModalWithType('fruits')}
               >
-                <div className="week-card-top">
-                  <strong>{w.weekLabel}</strong>
-                  <span className="badge-pill badge-emerald">
-                    {w.count} {w.count === 1 ? 'item' : 'itens'}
-                  </span>
-                </div>
-                <div className="week-card-total">{formatCurrency(w.total)}</div>
-                {(totalCostsShown > 0 || w.fuelCarryOver > 0) && (
-                  <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginBottom: '4px' }}>
-                    Bruto: {formatCurrency(w.gross)} − Gas./Rua: {formatCurrency(totalCostsShown)}
-                    {w.fuelCarryOver > 0 && (
-                      <div style={{ color: 'var(--primary)', fontWeight: 600 }}>
-                        Saldo de {formatCurrency(w.fuelCarryOver)} aguardando ganhos / abatido no mês
-                        {idx >= 3 && w.weeklyFuel > 0 && onCarryFuelToNextMonth && (
-                          <div style={{ marginTop: '4px' }}>
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-soft"
-                              style={{ padding: '3px 8px', fontSize: '11px' }}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onCarryFuelToNextMonth(selectedMonth, w.weekLabel, w.fuelCarryOver);
-                              }}
-                            >
-                              <i className="fa-solid fa-forward"></i> Levar {formatCurrency(w.fuelCarryOver)} p/ próximo mês
-                            </button>
-                          </div>
+                <i className="fa-solid fa-plus"></i> + Nova Compra de Frutas
+              </button>
+            </div>
+
+            {monthFruitBatches.length === 0 ? (
+              <div
+                style={{
+                  padding: '20px',
+                  borderRadius: '12px',
+                  background: 'var(--bg-subtle)',
+                  border: '1px dashed var(--border-color)',
+                  textAlign: 'center',
+                  color: 'var(--text-muted)'
+                }}
+              >
+                Nenhuma remessa de frutas cadastrada neste mês. Clique em{' '}
+                <strong>&quot;+ Nova Compra de Frutas&quot;</strong> para começar!
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                {monthFruitBatches.map((batch) => renderInteractiveBatchCard(batch, 'fruits'))}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* =========================================================
+          SUB-ABA 3: COMISSÕES TIKTOK & LOJAS VIRTUAIS
+         ========================================================= */}
+      {activeSubTab === 'commissions' && (
+        <>
+          <div className="kpi-grid">
+            <div className="kpi-card card">
+              <div className="kpi-icon emerald">
+                <i className="fa-solid fa-circle-check"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Comissões Já Sacadas / Na Conta</span>
+                <strong className="kpi-value text-emerald">
+                  {formatCurrency(commissionsSummary.received)}
+                </strong>
+                <span className="kpi-sub">Valor já liberado pelas plataformas</span>
+              </div>
+            </div>
+
+            <div className="kpi-card card">
+              <div className="kpi-icon amber">
+                <i className="fa-solid fa-hourglass-half"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Pendentes no App (A Liberar)</span>
+                <strong className="kpi-value text-amber">
+                  {formatCurrency(commissionsSummary.pending)}
+                </strong>
+                <span className="kpi-sub">Comissões em análise / aguardando saque</span>
+              </div>
+            </div>
+
+            <div className="kpi-card card">
+              <div className="kpi-icon blue">
+                <i className="fa-solid fa-mobile-screen-button"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Total de Comissões do Mês</span>
+                <strong className="kpi-value">{formatCurrency(commissionsSummary.lucroLivre)}</strong>
+                <span className="kpi-sub">{commissionsSummary.count} lançamento(s) registrados</span>
+              </div>
+            </div>
+
+            <div className="kpi-card card">
+              <div className="kpi-icon rose">
+                <i className="fa-solid fa-hands-praying"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Primícias (sobre Já Sacadas)</span>
+                <strong className="kpi-value">
+                  {formatCurrency(
+                    monthCommissions
+                      .filter((c) => c.status === 'received')
+                      .reduce((a, c) => a + computeItemSplitOnLucroLivre(c).totalConsecrated, 0)
+                  )}
+                </strong>
+                <span className="kpi-sub">Só cobra dízimo quando a comissão cai na conta</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="card" style={{ marginBottom: '18px' }}>
+            <div className="flex-between wrap" style={{ gap: '10px' }}>
+              <div>
+                <h3 style={{ margin: 0 }}>📱 Comissões TikTok Shop &amp; Afiliados</h3>
+                <p className="card-subtitle" style={{ margin: '4px 0 0' }}>
+                  Registre suas comissões e alterne com 1 clique na tabela quando o saque cair na conta!
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => openModalWithType('commission')}
+              >
+                <i className="fa-solid fa-plus"></i> + Lançar Comissão TikTok / Loja
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* =========================================================
+          SUB-ABA 4: AULAS PARTICULARES
+         ========================================================= */}
+      {activeSubTab === 'classes' && (
+        <>
+          <div className="kpi-grid">
+            <div className="kpi-card card">
+              <div className="kpi-icon emerald">
+                <i className="fa-solid fa-chalkboard-user"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Lucro Livre das Aulas</span>
+                <strong className="kpi-value text-emerald">
+                  {formatCurrency(classesSummary.lucroLivre)}
+                </strong>
+                <span className="kpi-sub">
+                  {metrics.totalWeeklyFuel > 0
+                    ? `Já descontando -${formatCurrency(metrics.totalWeeklyFuel)} de deslocamento`
+                    : `${classesSummary.count} registro(s) de aula`}
+                </span>
+              </div>
+            </div>
+
+            <div className="kpi-card card">
+              <div className="kpi-icon blue">
+                <i className="fa-solid fa-clock"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Carga Horária no Mês</span>
+                <strong className="kpi-value">{classesSummary.totalHours}h</strong>
+                <span className="kpi-sub">
+                  {classesSummary.totalHours > 0
+                    ? `Média líq.: ${formatCurrency(
+                        classesSummary.lucroLivre / classesSummary.totalHours
+                      )}/h`
+                    : 'Horas de aula ministradas'}
+                </span>
+              </div>
+            </div>
+
+            <div className="kpi-card card">
+              <div className="kpi-icon teal">
+                <i className="fa-solid fa-hand-holding-dollar"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Pago pelos Alunos vs. Pendente</span>
+                <strong className="kpi-value text-emerald">
+                  {formatCurrency(classesSummary.received)}
+                </strong>
+                <span className="kpi-sub">
+                  Falta receber:{' '}
+                  <strong className="text-amber">{formatCurrency(classesSummary.pending)}</strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="kpi-card card">
+              <div className="kpi-icon rose">
+                <i className="fa-solid fa-user-graduate"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Alunos Frequentes Salvos</span>
+                <strong className="kpi-value">{savedStudents.length}</strong>
+                <span className="kpi-sub">Preenchimento rápido em 1 clique</span>
+              </div>
+            </div>
+          </div>
+
+          {/* GASOLINA AVULSA DE DESLOCAMENTO DAS AULAS POR SEMANA */}
+          <div className="card" style={{ marginBottom: '18px' }}>
+            <div className="card-header flex-between wrap">
+              <div>
+                <h3>🎓 Controle de Aulas &amp; Deslocamento Semanal</h3>
+                <p className="card-subtitle">
+                  Se tiver gasto de gasolina para ir até alunos presenciais, informe na semana correspondente abaixo
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => openModalWithType('class')}
+              >
+                <i className="fa-solid fa-graduation-cap"></i> + Registrar Aula Particular
+              </button>
+            </div>
+
+            <div className="weeks-grid">
+              {weeklySummary.map((w, idx) => {
+                const fuelInputId = `class-week-fuel-${idx}`;
+                return (
+                  <div key={w.weekLabel} className="week-card">
+                    <div className="week-card-top">
+                      <strong>{w.weekLabel}</strong>
+                      <span className="badge-pill badge-emerald">{w.classesCount}h aulas</span>
+                    </div>
+                    <div style={{ marginTop: '8px' }}>
+                      <label
+                        htmlFor={fuelInputId}
+                        style={{
+                          display: 'block',
+                          fontSize: '11px',
+                          fontWeight: 600,
+                          color: 'var(--text-muted)',
+                          marginBottom: '4px'
+                        }}
+                      >
+                        <i className="fa-solid fa-gas-pump"></i> Gasolina das aulas (R$)
+                      </label>
+                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                        <CurrencyInput
+                          id={fuelInputId}
+                          placeholder="0,00"
+                          value={w.weeklyFuel || ''}
+                          onChange={(e) =>
+                            onUpdateWeeklyExtraFuel &&
+                            onUpdateWeeklyExtraFuel(selectedMonth, w.weekLabel, e.target.value)
+                          }
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            padding: '6px 8px',
+                            fontSize: '12.5px',
+                            borderRadius: '8px',
+                            border: '1px solid var(--border-color)',
+                            background: 'var(--bg-card)',
+                            color: 'var(--text-main)'
+                          }}
+                        />
+                        {idx < WEEKS.length - 1 && w.weeklyFuel > 0 && onSplitWeeklyExtraFuel && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-soft"
+                            onClick={() =>
+                              onSplitWeeklyExtraFuel(selectedMonth, w.weekLabel, WEEKS[idx + 1])
+                            }
+                            style={{ padding: '6px 8px', fontSize: '11px' }}
+                          >
+                            ÷ 2 sem.
+                          </button>
                         )}
                       </div>
-                    )}
-                  </div>
-                )}
-                <div className="week-card-sub">
-                  <span className="text-emerald">
-                    Lucro Livre: {formatCurrency(w.received)}
-                  </span>
-                  {w.pending > 0 && (
-                    <span className="text-amber">
-                      A receber: {formatCurrency(w.pending)}
-                    </span>
-                  )}
-                </div>
-                {(w.weekTitheAndOffering > 0 || w.maintenanceReserve > 0) && (
-                  <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '4px' }}>
-                    {w.weekTitheAndOffering > 0 && (
-                      <>
-                        Dízimo+Oferta: <strong>{formatCurrency(w.weekTitheAndOffering)}</strong>
-                      </>
-                    )}
-                    {w.maintenanceReserve > 0 && (
-                      <>
-                        {w.weekTitheAndOffering > 0 ? ' · ' : ''}
-                        Manut.: <strong>{formatCurrency(w.maintenanceReserve)}</strong>
-                      </>
-                    )}
-                  </div>
-                )}
-                {!isJointFilter && (
-                  <div
-                    onClick={(e) => e.stopPropagation()}
-                    style={{
-                      marginTop: '10px',
-                      paddingTop: '8px',
-                      borderTop: '1px dashed var(--border-color)'
-                    }}
-                  >
-                    <label
-                      htmlFor={fuelInputId}
-                      style={{
-                        display: 'block',
-                        fontSize: '11px',
-                        fontWeight: 600,
-                        color: 'var(--text-muted)',
-                        marginBottom: '4px'
-                      }}
-                    >
-                      <i className="fa-solid fa-gas-pump"></i> Gasolina avulsa das aulas (R$)
-                    </label>
-                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                      <CurrencyInput
-                        id={fuelInputId}
-                        placeholder="0,00"
-                        value={w.weeklyFuel || ''}
-                        onChange={(e) =>
-                          onUpdateWeeklyExtraFuel &&
-                          onUpdateWeeklyExtraFuel(selectedMonth, w.weekLabel, e.target.value)
-                        }
-                        style={{
-                          flex: 1,
-                          minWidth: 0,
-                          padding: '6px 8px',
-                          fontSize: '12.5px',
-                          borderRadius: '8px',
-                          border: '1px solid var(--border-color)',
-                          background: 'var(--bg-card)',
-                          color: 'var(--text-main)'
-                        }}
-                      />
-                      {idx < WEEKS.length - 1 && w.weeklyFuel > 0 && onSplitWeeklyExtraFuel && (
+                      {idx >= 3 && w.fuelCarryOver > 0 && w.weeklyFuel > 0 && onCarryFuelToNextMonth && (
                         <button
                           type="button"
                           className="btn btn-sm btn-soft"
-                          title={`Dividir igualmente entre ${w.weekLabel} e ${WEEKS[idx + 1]}`}
+                          style={{ marginTop: '6px', padding: '3px 8px', fontSize: '11px', width: '100%' }}
                           onClick={() =>
-                            onSplitWeeklyExtraFuel(selectedMonth, w.weekLabel, WEEKS[idx + 1])
+                            onCarryFuelToNextMonth(selectedMonth, w.weekLabel, w.fuelCarryOver)
                           }
-                          style={{ padding: '6px 8px', fontSize: '11px', whiteSpace: 'nowrap' }}
                         >
-                          ÷ 2 sem.
+                          <i className="fa-solid fa-forward"></i> Levar {formatCurrency(w.fuelCarryOver)} p/ próximo mês
                         </button>
                       )}
                     </div>
                   </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* AVISO QUANDO FILTRO DE CONTAS CONJUNTAS ESTIVER ATIVO */}
-      {isJointFilter && (
-        <div className="card settlement-banner" style={{ background: 'var(--bg-subtle)', marginBottom: '16px' }}>
-          <div className="settlement-icon" style={{ background: '#e0f2fe', color: '#0284c7' }}>
-            <i className="fa-solid fa-circle-info"></i>
+                );
+              })}
+            </div>
           </div>
-          <div className="settlement-text">
-            <h4>Rendas Extras são Atividades Pessoais</h4>
-            <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-secondary)' }}>
-              Uber, aulas particulares e vendas são gerados individualmente por{' '}
-              <strong>{couple.partner1Name}</strong> ou <strong>{couple.partner2Name}</strong>.
-              Selecione <strong>Visão Completa</strong> ou o cônjuge específico no topo para gerenciar.
-            </p>
-          </div>
-        </div>
+        </>
       )}
 
-      {/* BARRA DE FILTROS & TABELA DE UBER, AULAS E VENDAS */}
+      {/* =========================================================
+          SUB-ABA 5: UBER & TANQUES
+         ========================================================= */}
+      {activeSubTab === 'uber' && (
+        <>
+          <div className="kpi-grid">
+            <div className="kpi-card card">
+              <div className="kpi-icon blue">
+                <i className="fa-solid fa-car-side"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Total Bruto no App</span>
+                <strong className="kpi-value">{formatCurrency(uberSummary.gross)}</strong>
+                <span className="kpi-sub">{uberSummary.count} tanque(s) no mês</span>
+              </div>
+            </div>
+
+            <div className="kpi-card card">
+              <div className="kpi-icon amber">
+                <i className="fa-solid fa-gas-pump"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Abastecimentos &amp; Merendas</span>
+                <strong className="kpi-value text-amber">
+                  - {formatCurrency(uberSummary.fuel + uberSummary.streetCost)}
+                </strong>
+                <span className="kpi-sub">
+                  Gas.: {formatCurrency(uberSummary.fuel)} · Rua:{' '}
+                  {formatCurrency(uberSummary.streetCost)}
+                </span>
+              </div>
+            </div>
+
+            <div className="kpi-card card">
+              <div className="kpi-icon emerald">
+                <i className="fa-solid fa-sack-dollar"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Lucro Livre do Uber</span>
+                <strong className="kpi-value text-emerald">
+                  {formatCurrency(uberSummary.lucroLivre)}
+                </strong>
+                <span className="kpi-sub">
+                  Após separar manutenção: <strong>{formatCurrency(uberSummary.freeNet)}</strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="kpi-card card">
+              <div className="kpi-icon teal">
+                <i className="fa-solid fa-screwdriver-wrench"></i>
+              </div>
+              <div className="kpi-info">
+                <span className="kpi-label">Reserva Manutenção Carro</span>
+                <strong className="kpi-value">{formatCurrency(uberSummary.maintenanceReserve)}</strong>
+                <span className="kpi-sub">Calculada sobre o Lucro Livre</span>
+              </div>
+            </div>
+          </div>
+
+          <div
+            className="card"
+            style={{
+              marginBottom: '20px',
+              borderLeft: '4px solid var(--primary)',
+              background: 'var(--bg-card)'
+            }}
+          >
+            <div className="card-header flex-between wrap" style={{ marginBottom: '12px' }}>
+              <div>
+                <h3>🚗 Diário dos Meus Tanques de Uber — {getMonthLabel(selectedMonth)}</h3>
+                <p className="card-subtitle">
+                  Cadastre o dia em que abasteceu e vá somando quanto recebeu e as merendas/gastos do dia!
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                {uberSummary.pendingMaintenanceTransfer > 0 && onTransferUberMaintenanceToGoal && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-soft"
+                    onClick={() =>
+                      onTransferUberMaintenanceToGoal(
+                        selectedMonth,
+                        uberSummary.pendingMaintenanceTransfer
+                      )
+                    }
+                  >
+                    <i className="fa-solid fa-piggy-bank"></i> Guardar{' '}
+                    {formatCurrency(uberSummary.pendingMaintenanceTransfer)} na Caixinha do Carro
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => openModalWithType('uber')}
+                >
+                  <i className="fa-solid fa-gas-pump"></i> + Abasteci Hoje
+                </button>
+              </div>
+            </div>
+
+            {monthUberTanks.length === 0 ? (
+              <div
+                style={{
+                  padding: '20px',
+                  borderRadius: '12px',
+                  background: 'var(--bg-subtle)',
+                  border: '1px dashed var(--border-color)',
+                  textAlign: 'center',
+                  color: 'var(--text-muted)'
+                }}
+              >
+                Nenhum abastecimento de Uber registrado neste mês. Clique em{' '}
+                <strong>&quot;+ Abasteci Hoje&quot;</strong>!
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                {monthUberTanks.map((tank) => renderInteractiveBatchCard(tank, 'uber'))}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* =========================================================
+          TABELA DETALHADA (FILTRADA AUTOMATICAMENTE PELA SUB-ABA ATIVA)
+         ========================================================= */}
       <div className="card table-card">
         <div className="tabs-and-filters">
-          <div className="tab-buttons" style={{ flexWrap: 'wrap' }}>
-            {[
-              { id: 'all', label: 'Todos os Ganhos' },
-              { id: 'uber', label: '🚗 Uber & Tanques' },
-              { id: 'class', label: '🎓 Aulas Particulares' },
-              { id: 'sale', label: '🛍️ Vendas & Produtos' },
-              { id: 'service', label: '⚡ Serviços / Freelas' }
-            ].map((t) => (
-              <button
-                key={t.id}
-                className={`tab-btn ${typeFilter === t.id ? 'active' : ''}`}
-                onClick={() => setTypeFilter(t.id)}
-              >
-                {t.label}
-              </button>
-            ))}
+          <div>
+            <strong style={{ fontSize: '14.5px' }}>
+              {activeSubTab === 'fruits'
+                ? '📋 Histórico de Remessas de Frutas'
+                : activeSubTab === 'commissions'
+                ? '📋 Histórico de Comissões TikTok & Lojas'
+                : activeSubTab === 'classes'
+                ? '📋 Histórico de Aulas Particulares'
+                : activeSubTab === 'uber'
+                ? '📋 Histórico de Tanques Uber'
+                : '📋 Todos os Registros do Mês'}
+            </strong>
           </div>
 
           <div className="inline-filters">
@@ -1266,7 +1831,7 @@ export default function ExtraIncomeView({
               <input
                 id="ext-search"
                 type="text"
-                placeholder="Buscar Uber, aluno, cliente..."
+                placeholder="Buscar fruta, loja, aluno, Uber..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
@@ -1277,8 +1842,8 @@ export default function ExtraIncomeView({
               onChange={(e) => setStatusFilter(e.target.value)}
             >
               <option value="all">Todos os Status</option>
-              <option value="received">Já Recebidos</option>
-              <option value="pending">A Receber</option>
+              <option value="received">Já Recebidos / Sacados</option>
+              <option value="pending">Pendentes / A Receber</option>
             </select>
           </div>
         </div>
@@ -1287,29 +1852,46 @@ export default function ExtraIncomeView({
           <thead>
             <tr>
               <th className="text-center">Data &amp; Semana</th>
-              <th>Atividade / Descrição</th>
-              <th>Aluno / App</th>
-              <th className="text-center">Abastecimento &amp; Rua</th>
-              <th className="text-center">Lucro Livre</th>
-              <th className="text-center">Dízimo, Oferta &amp; Manut.</th>
-              <th className="text-center">Quem Realizou</th>
+              <th>Descrição</th>
+              <th>Origem / Plataforma</th>
+              <th className="text-center">Faturamento vs. Custos</th>
+              <th className="text-center">Lucro Livre / Spread</th>
+              <th className="text-center">Primícias &amp; Reservas</th>
+              <th className="text-center">De Quem</th>
               <th className="text-center">Status (1 Clique)</th>
               <th className="text-center">Ações</th>
             </tr>
           </thead>
           <tbody>
-            {filteredItems.map((item) => {
+            {filteredTableItems.map((item) => {
               const split = computeItemSplitOnLucroLivre(item);
               const isClass = item.type === 'class';
               const isUber = item.type === 'uber';
+              const isFruits = item.type === 'fruits';
+              const isComm =
+                item.type === 'commission' || item.type === 'sale' || item.type === 'service';
 
-              const badgeBg = isUber ? '#dcfce7' : isClass ? '#dbeafe' : '#ede9fe';
-              const badgeColor = isUber ? '#15803d' : isClass ? '#2563eb' : '#7c3aed';
-              const badgeIcon = isUber
+              const badgeBg = isFruits
+                ? '#fce7f3'
+                : isComm
+                ? '#ede9fe'
+                : isUber
+                ? '#dcfce7'
+                : '#dbeafe';
+              const badgeColor = isFruits
+                ? '#db2777'
+                : isComm
+                ? '#7c3aed'
+                : isUber
+                ? '#15803d'
+                : '#2563eb';
+              const badgeIcon = isFruits
+                ? 'fa-apple-whole'
+                : isComm
+                ? 'fa-mobile-screen-button'
+                : isUber
                 ? 'fa-car-side'
-                : isClass
-                ? 'fa-chalkboard-user'
-                : 'fa-bag-shopping';
+                : 'fa-chalkboard-user';
 
               return (
                 <tr key={item.id}>
@@ -1332,41 +1914,41 @@ export default function ExtraIncomeView({
                       <div>
                         <strong>{item.title}</strong>
                         <small>
-                          {isUber
-                            ? `Recebido: ${formatCurrency(split.rawGross)}${
-                                Array.isArray(item.tankLogs) && item.tankLogs.length > 0
-                                  ? ` (${item.tankLogs.length} lançamentos no tanque)`
-                                  : ''
+                          {isFruits
+                            ? `Venda de Frutas${
+                                split.roiPct > 0 ? ` · Retorno +${split.roiPct}%` : ''
                               }`
-                            : item.notes || (isClass ? 'Aula Particular' : 'Venda / Extra')}
+                            : isUber
+                            ? `Giro Uber (${(item.tankLogs || []).length} registros)`
+                            : isClass
+                            ? `${item.hoursOrQty}h × ${formatCurrency(item.unitPrice)}`
+                            : item.notes || 'Comissão / Loja Virtual'}
                         </small>
                       </div>
                     </div>
                   </td>
                   <td>
-                    <strong>{isUber ? item.appPlatform || 'Uber' : item.studentOrClient || '-'}</strong>
+                    <strong>
+                      {isFruits
+                        ? '🍓 Frutas (Spread)'
+                        : isComm
+                        ? item.storePlatform || item.studentOrClient || '🎵 TikTok Shop'
+                        : isUber
+                        ? item.appPlatform || 'Uber'
+                        : item.studentOrClient || '-'}
+                    </strong>
                   </td>
                   <td className="text-center">
-                    {isUber ? (
-                      <div style={{ fontSize: '12px' }}>
-                        {split.fuelCost > 0 && (
-                          <div className="text-amber font-mono-val">
-                            ⛽ -{formatCurrency(split.fuelCost)}
-                          </div>
-                        )}
-                        {split.streetCost > 0 && (
-                          <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                            🍔 Rua: -{formatCurrency(split.streetCost)}
-                          </div>
-                        )}
-                        {split.fuelCost === 0 && split.streetCost === 0 && <span>-</span>}
+                    <div style={{ fontSize: '12px' }}>
+                      <div className="text-emerald font-mono-val">
+                        +{formatCurrency(split.rawGross)}
                       </div>
-                    ) : (
-                      <span className="method-pill font-mono-val">
-                        {item.hoursOrQty}
-                        {isClass ? 'h' : ' un.'} × {formatCurrency(item.unitPrice)}
-                      </span>
-                    )}
+                      {split.totalDirectCost > 0 && (
+                        <div className="text-amber font-mono-val" style={{ fontSize: '11px' }}>
+                          -{formatCurrency(split.totalDirectCost)} custo
+                        </div>
+                      )}
+                    </div>
                   </td>
                   <td className="text-center">
                     <strong
@@ -1382,18 +1964,15 @@ export default function ExtraIncomeView({
                       <span style={{ color: 'var(--text-muted)', fontSize: '11.5px' }}>
                         Em apuração
                       </span>
+                    ) : item.status !== 'received' ? (
+                      <span style={{ color: 'var(--text-muted)', fontSize: '11.5px' }}>
+                        Aguardando saque
+                      </span>
                     ) : split.totalConsecrated > 0 || split.maintenanceReserve > 0 ? (
                       <div>
                         <strong className="font-mono-val">
                           {formatCurrency(split.totalConsecrated + split.maintenanceReserve)}
                         </strong>
-                        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                          {split.totalConsecrated > 0 && `Díz/Of: ${formatCurrency(split.totalConsecrated)}`}
-                          {split.maintenanceReserve > 0 &&
-                            `${split.totalConsecrated > 0 ? ' · ' : ''}Manut: ${formatCurrency(
-                              split.maintenanceReserve
-                            )}`}
-                        </div>
                         <div style={{ fontSize: '11px', color: 'var(--primary)', fontWeight: 600 }}>
                           Sobra: {formatCurrency(split.finalCleanPocket)}
                         </div>
@@ -1402,17 +1981,13 @@ export default function ExtraIncomeView({
                       <span style={{ color: 'var(--text-muted)', fontSize: '12px' }}>Isento</span>
                     )}
                   </td>
-                  <td className="text-center">
-                    <span className={`owner-badge ${item.owner}`}>
-                      {item.owner === 'partner1' ? couple.partner1Name : couple.partner2Name}
-                    </span>
-                  </td>
+                  <td className="text-center">{renderOwnerBadge(item.owner)}</td>
                   <td className="text-center">
                     <button
                       className={`status-toggle-btn ${
                         item.status === 'received' ? 'paid' : 'pending'
                       }`}
-                      title="Clique para alternar entre Recebido e A Receber"
+                      title="Clique para alternar entre Já Recebido/Sacado e Pendente"
                       onClick={() => onToggleExtraIncomeStatus(item.id)}
                     >
                       <i
@@ -1420,13 +1995,17 @@ export default function ExtraIncomeView({
                           item.status === 'received' ? 'fa-circle-check' : 'fa-clock'
                         }`}
                       ></i>
-                      {item.status === 'received' ? 'Recebido' : 'A Receber'}
+                      {item.status === 'received'
+                        ? isComm
+                          ? 'Sacado'
+                          : 'Recebido'
+                        : 'Pendente'}
                     </button>
                   </td>
                   <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
                     <button
                       className="icon-btn"
-                      title="Editar Registro"
+                      title="Editar"
                       style={{ marginRight: '6px' }}
                       onClick={() => openEditModal(item)}
                     >
@@ -1434,7 +2013,7 @@ export default function ExtraIncomeView({
                     </button>
                     <button
                       className="icon-btn danger"
-                      title="Excluir Registro"
+                      title="Excluir"
                       onClick={() => handleDeleteClick(item)}
                     >
                       <i className="fa-solid fa-trash"></i>
@@ -1443,12 +2022,10 @@ export default function ExtraIncomeView({
                 </tr>
               );
             })}
-            {filteredItems.length === 0 && (
+            {filteredTableItems.length === 0 && (
               <tr>
                 <td colSpan="9" className="empty-table-cell">
-                  {isJointFilter
-                    ? 'Rendas extras são atividades individuais. Selecione "Visão Completa", Wesley ou Beatriz no topo para gerenciar.'
-                    : 'Nenhum registro de Uber, aula ou venda encontrado para o filtro selecionado.'}
+                  Nenhum registro encontrado para esta aba no filtro atual.
                 </td>
               </tr>
             )}
@@ -1456,24 +2033,38 @@ export default function ExtraIncomeView({
         </table>
       </div>
 
-      {/* MODAL ENXUTO & DIRETO: UBER, AULA OU VENDA */}
+      {/* =========================================================
+          MODAL UNIFICADO SOB MEDIDA PARA CADA FONTE DE RENDA
+         ========================================================= */}
       {isModalOpen && (
         <div className="modal-backdrop" onClick={() => setIsModalOpen(false)}>
           <div
             className="modal-box lg"
-            style={{ maxWidth: '640px', width: '95%' }}
+            style={{ maxWidth: '660px', width: '95%' }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-header">
               <h3>
-                <i className={`fa-solid ${isUberForm ? 'fa-gas-pump' : 'fa-chalkboard-user'}`}></i>{' '}
+                <i
+                  className={`fa-solid ${
+                    form.type === 'fruits'
+                      ? 'fa-apple-whole'
+                      : form.type === 'commission'
+                      ? 'fa-mobile-screen-button'
+                      : form.type === 'uber'
+                      ? 'fa-gas-pump'
+                      : 'fa-graduation-cap'
+                  }`}
+                ></i>{' '}
                 {editingId
                   ? 'Editar Registro'
-                  : isUberForm
+                  : form.type === 'fruits'
+                  ? 'Nova Compra / Remessa de Frutas (Spread)'
+                  : form.type === 'commission'
+                  ? 'Registrar Comissão (TikTok / Loja Virtual)'
+                  : form.type === 'uber'
                   ? 'Novo Abastecimento / Giro Uber'
-                  : form.type === 'class'
-                  ? 'Registrar Aula Particular'
-                  : 'Registrar Venda ou Ganho Extra'}
+                  : 'Registrar Aula Particular'}
               </h3>
               <button className="close-btn" onClick={() => setIsModalOpen(false)}>
                 <i className="fa-solid fa-xmark"></i>
@@ -1481,12 +2072,11 @@ export default function ExtraIncomeView({
             </div>
 
             <form onSubmit={handleSubmit} className="modal-body">
-              {/* SELETOR RÁPIDO DO TIPO DE RENDA EXTRA */}
               {!editingId && (
                 <div
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: 'repeat(3, 1fr)',
+                    gridTemplateColumns: 'repeat(4, 1fr)',
                     gap: '6px',
                     marginBottom: '14px',
                     background: 'var(--bg-subtle)',
@@ -1495,25 +2085,316 @@ export default function ExtraIncomeView({
                   }}
                 >
                   {[
-                    { id: 'uber', label: '🚗 Uber / Tanque' },
-                    { id: 'class', label: '🎓 Aula Particular' },
-                    { id: 'sale', label: '🛍️ Venda / Extra' }
-                  ].map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      className={`btn btn-sm ${form.type === opt.id ? 'btn-primary' : 'btn-outline'}`}
-                      style={{ border: 'none' }}
-                      onClick={() => openModalWithType(opt.id)}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+                    { id: 'fruits', label: '🍓 Frutas' },
+                    { id: 'commission', label: '📱 TikTok / Loja' },
+                    { id: 'classes_btn', realId: 'class', label: '🎓 Aula' },
+                    { id: 'uber', label: '🚗 Uber' }
+                  ].map((opt) => {
+                    const targetType = opt.realId || opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`btn btn-sm ${
+                          form.type === targetType ? 'btn-primary' : 'btn-outline'
+                        }`}
+                        style={{ border: 'none', padding: '7px 6px', fontSize: '12.5px' }}
+                        onClick={() => openModalWithType(targetType)}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
 
-              {isUberForm ? (
-                /* FORMULÁRIO SIMPLIFICADO DE UBER: SÓ DIA DO ABASTECIMENTO, VALOR ABASTECIDO E (OPCIONAL) QUANTO RECEBEU */
+              {/* =================================================
+                  FORM 1: VENDA DE FRUTAS (SPREAD)
+                 ================================================= */}
+              {form.type === 'fruits' && (
+                <>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '10px' }}>
+                    {FRUIT_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        className={`btn btn-sm ${form.title === preset ? 'btn-primary' : 'btn-outline'}`}
+                        style={{ padding: '3px 9px', fontSize: '11.5px' }}
+                        onClick={() => setForm((prev) => ({ ...prev, title: preset }))}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="form-grid-2">
+                    <div className="form-group">
+                      <label htmlFor="ext-fruit-title">Quais Frutas / Identificação do Lote *</label>
+                      <input
+                        id="ext-fruit-title"
+                        type="text"
+                        required
+                        placeholder="Ex: Morango, Uva Verde, Manga..."
+                        value={form.title}
+                        onChange={(e) => setForm({ ...form, title: e.target.value })}
+                      />
+                    </div>
+
+                    <div className="form-group">
+                      <label htmlFor="ext-date">Data da Compra *</label>
+                      <input
+                        id="ext-date"
+                        type="date"
+                        required
+                        value={form.date}
+                        onChange={(e) => {
+                          const nextDt = e.target.value;
+                          setForm((prev) => ({
+                            ...prev,
+                            date: nextDt,
+                            weekOfMonth: getAutoWeekOfMonth(nextDt)
+                          }));
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="installment-plan-box">
+                    <div className="form-grid-3">
+                      <div className="form-group" style={{ marginBottom: 0 }}>
+                        <label htmlFor="ext-fruit-cost">Quanto Pagamos nas Frutas (R$) *</label>
+                        <CurrencyInput
+                          id="ext-fruit-cost"
+                          required={modalPreview.gross <= 0}
+                          placeholder="Ex: 200,00"
+                          value={form.fuelCost}
+                          onChange={(e) => setForm({ ...form, fuelCost: e.target.value })}
+                        />
+                      </div>
+
+                      <div className="form-group" style={{ marginBottom: 0 }}>
+                        <label htmlFor="ext-fruit-sales">
+                          {editingId && Array.isArray(form.existingTankLogs) && form.existingTankLogs.length > 0
+                            ? 'Somar Nova Venda (R$)'
+                            : 'Quanto Já Vendemos (R$)'}
+                        </label>
+                        <CurrencyInput
+                          id="ext-fruit-sales"
+                          placeholder="Opcional agora (some aos poucos!)"
+                          value={form.uberGrossAmount}
+                          onChange={(e) => setForm({ ...form, uberGrossAmount: e.target.value })}
+                        />
+                      </div>
+
+                      <div className="form-group" style={{ marginBottom: 0 }}>
+                        <label htmlFor="ext-fruit-extra">Embalagens / Entrega (R$)</label>
+                        <CurrencyInput
+                          id="ext-fruit-extra"
+                          placeholder="0,00"
+                          value={form.extraStreetCost}
+                          onChange={(e) => setForm({ ...form, extraStreetCost: e.target.value })}
+                        />
+                      </div>
+                    </div>
+
+                    <div
+                      className="flex-between wrap"
+                      style={{
+                        marginTop: '10px',
+                        paddingTop: '10px',
+                        borderTop: '1px dashed var(--border-color)',
+                        fontSize: '12.5px',
+                        gap: '8px'
+                      }}
+                    >
+                      <span style={{ color: 'var(--text-muted)' }}>
+                        Vendas: <strong>{formatCurrency(modalPreview.gross)}</strong> − Custo Total:{' '}
+                        <strong>{formatCurrency(modalPreview.totalCost)}</strong>
+                      </span>
+                      <strong
+                        className={modalPreview.lucroLivreSigned < 0 ? 'text-amber' : 'text-emerald'}
+                      >
+                        {modalPreview.lucroLivreSigned < 0
+                          ? `Em venda (falta cobrir ${formatCurrency(Math.abs(modalPreview.lucroLivreSigned))})`
+                          : `Lucro no Spread: ${formatCurrency(modalPreview.lucroLivre)}${
+                              modalPreview.roiPct > 0 ? ` (+${modalPreview.roiPct}%)` : ''
+                            }`}
+                      </strong>
+                    </div>
+                  </div>
+
+                  <div className="form-grid-2" style={{ marginTop: '10px' }}>
+                    <div className="form-group">
+                      <label htmlFor="ext-owner-fruits">De quem é essa venda?</label>
+                      <select
+                        id="ext-owner-fruits"
+                        value={form.owner}
+                        onChange={(e) => setForm({ ...form, owner: e.target.value })}
+                      >
+                        <option value="joint">🏠 Casal (Conjunto 50/50)</option>
+                        <option value="partner1">👤 {couple.partner1Name}</option>
+                        <option value="partner2">👤 {couple.partner2Name}</option>
+                      </select>
+                    </div>
+
+                    <div className="form-group">
+                      <label htmlFor="ext-notes-fruits">Observações</label>
+                      <input
+                        id="ext-notes-fruits"
+                        type="text"
+                        placeholder="Opcional: fornecedor, quantidade de caixas..."
+                        value={form.notes}
+                        onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {/* =================================================
+                  FORM 2: COMISSÕES TIKTOK & LOJAS VIRTUAIS
+                 ================================================= */}
+              {form.type === 'commission' && (
+                <>
+                  <div className="form-group">
+                    <label>Plataforma / Loja Virtual *</label>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      {STORE_PLATFORMS.map((st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          className={`btn btn-sm ${
+                            form.storePlatform === st ? 'btn-primary' : 'btn-outline'
+                          }`}
+                          style={{ padding: '5px 10px', fontSize: '12px' }}
+                          onClick={() =>
+                            setForm((prev) => ({
+                              ...prev,
+                              storePlatform: st,
+                              title:
+                                !prev.title || prev.title.startsWith('Comissão ')
+                                  ? `Comissão ${st.replace(/^[^\s]+\s/, '')}`
+                                  : prev.title
+                            }))
+                          }
+                        >
+                          {st}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="form-grid-2">
+                    <div className="form-group">
+                      <label htmlFor="ext-comm-title">Descrição / Produto / Saque *</label>
+                      <input
+                        id="ext-comm-title"
+                        type="text"
+                        required
+                        placeholder="Ex: Saque Comissões TikTok Shop, Vídeo Viral..."
+                        value={form.title}
+                        onChange={(e) => setForm({ ...form, title: e.target.value })}
+                      />
+                    </div>
+
+                    <div className="form-group">
+                      <label htmlFor="ext-comm-date">Data *</label>
+                      <input
+                        id="ext-comm-date"
+                        type="date"
+                        required
+                        value={form.date}
+                        onChange={(e) => {
+                          const nextDt = e.target.value;
+                          setForm((prev) => ({
+                            ...prev,
+                            date: nextDt,
+                            weekOfMonth: getAutoWeekOfMonth(nextDt)
+                          }));
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="installment-plan-box">
+                    <div className="form-grid-2">
+                      <div className="form-group" style={{ marginBottom: 0 }}>
+                        <label htmlFor="ext-comm-gross">Valor da Comissão (R$) *</label>
+                        <CurrencyInput
+                          id="ext-comm-gross"
+                          required
+                          placeholder="Ex: 120,00"
+                          value={form.uberGrossAmount}
+                          onChange={(e) => setForm({ ...form, uberGrossAmount: e.target.value })}
+                        />
+                      </div>
+
+                      <div className="form-group" style={{ marginBottom: 0 }}>
+                        <label htmlFor="ext-comm-fee">Taxa / Impulsionamento (Opcional R$)</label>
+                        <CurrencyInput
+                          id="ext-comm-fee"
+                          placeholder="0,00"
+                          value={form.extraStreetCost}
+                          onChange={(e) => setForm({ ...form, extraStreetCost: e.target.value })}
+                        />
+                      </div>
+                    </div>
+
+                    {modalPreview.lucroLivre > 0 && (
+                      <div
+                        className="flex-between wrap"
+                        style={{
+                          marginTop: '10px',
+                          paddingTop: '10px',
+                          borderTop: '1px dashed var(--border-color)',
+                          fontSize: '12.5px'
+                        }}
+                      >
+                        <span style={{ color: 'var(--text-muted)' }}>
+                          Comissão Líquida: <strong>{formatCurrency(modalPreview.lucroLivre)}</strong>
+                          {modalPreview.titheAndOffering > 0 &&
+                            ` · Dízimo+Oferta: -${formatCurrency(modalPreview.titheAndOffering)}`}
+                        </span>
+                        <strong className="text-emerald">
+                          Disponível Limpo: {formatCurrency(modalPreview.cleanPocket)}
+                        </strong>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="form-grid-2" style={{ marginTop: '10px' }}>
+                    <div className="form-group">
+                      <label htmlFor="ext-owner-comm">De quem é essa comissão?</label>
+                      <select
+                        id="ext-owner-comm"
+                        value={form.owner}
+                        onChange={(e) => setForm({ ...form, owner: e.target.value })}
+                      >
+                        <option value="joint">🏠 Casal (Conjunto 50/50)</option>
+                        <option value="partner2">👤 {couple.partner2Name}</option>
+                        <option value="partner1">👤 {couple.partner1Name}</option>
+                      </select>
+                    </div>
+
+                    <div className="form-group">
+                      <label htmlFor="ext-status-comm">Situação na Plataforma</label>
+                      <select
+                        id="ext-status-comm"
+                        value={form.status}
+                        onChange={(e) => setForm({ ...form, status: e.target.value })}
+                      >
+                        <option value="received">✅ Já Sacado / Caiu na Conta</option>
+                        <option value="pending">⏳ Pendente / A Liberar no App</option>
+                      </select>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {/* =================================================
+                  FORM 3: UBER & TANQUES
+                 ================================================= */}
+              {form.type === 'uber' && (
                 <>
                   <div className="form-grid-2">
                     <div className="form-group">
@@ -1532,7 +2413,15 @@ export default function ExtraIncomeView({
                           }));
                         }}
                       />
-                      <small style={{ color: 'var(--primary)', fontWeight: 600, fontSize: '11.5px', marginTop: '3px', display: 'block' }}>
+                      <small
+                        style={{
+                          color: 'var(--primary)',
+                          fontWeight: 600,
+                          fontSize: '11.5px',
+                          marginTop: '3px',
+                          display: 'block'
+                        }}
+                      >
                         📅 Entra automaticamente na {getAutoWeekOfMonth(form.date)}
                       </small>
                     </div>
@@ -1580,7 +2469,6 @@ export default function ExtraIncomeView({
                       </div>
                     </div>
 
-                    {/* RESERVA DE MANUTENÇÃO EM 1 LINHA LIMPA (CALCULADA SOBRE O LUCRO LIVRE) */}
                     <div
                       style={{
                         marginTop: '12px',
@@ -1655,7 +2543,6 @@ export default function ExtraIncomeView({
                       )}
                     </div>
 
-                    {/* RESUMO AUTOMÁTICO CLARO (MOSTRANDO LUCRO LIVRE E OS DESCONTOS SOBRE ELE) */}
                     <div
                       style={{
                         marginTop: '10px',
@@ -1670,7 +2557,7 @@ export default function ExtraIncomeView({
                           <strong>{formatCurrency(modalPreview.fuel)}</strong>
                           {modalPreview.street > 0 && (
                             <>
-                              {' '}− Merenda/Rua: <strong>{formatCurrency(modalPreview.street)}</strong>
+                              {' '}− Merenda: <strong>{formatCurrency(modalPreview.street)}</strong>
                             </>
                           )}
                         </span>
@@ -1682,30 +2569,9 @@ export default function ExtraIncomeView({
                             : `Lucro Livre: ${formatCurrency(modalPreview.lucroLivre)}`}
                         </strong>
                       </div>
-
-                      {modalPreview.lucroLivre > 0 && (
-                        <div
-                          className="flex-between wrap"
-                          style={{ marginTop: '6px', color: 'var(--text-secondary)', fontSize: '12px' }}
-                        >
-                          <span>
-                            Sobre o Lucro Livre: Dízimo+Oferta{' '}
-                            <strong>-{formatCurrency(modalPreview.titheAndOffering)}</strong>
-                            {modalPreview.maintReserve > 0 && (
-                              <>
-                                {' '}· Manutenção <strong>-{formatCurrency(modalPreview.maintReserve)}</strong>
-                              </>
-                            )}
-                          </span>
-                          <strong style={{ color: 'var(--primary)' }}>
-                            Disponível Limpo: {formatCurrency(modalPreview.cleanPocket)}
-                          </strong>
-                        </div>
-                      )}
                     </div>
                   </div>
 
-                  {/* DETALHES EXTRAS OPCIONAIS RECOLHIDOS PARA NÃO POLUIR */}
                   <div style={{ marginTop: '10px', marginBottom: '10px' }}>
                     <button
                       type="button"
@@ -1781,6 +2647,7 @@ export default function ExtraIncomeView({
                             >
                               <option value="partner1">{couple.partner1Name}</option>
                               <option value="partner2">{couple.partner2Name}</option>
+                              <option value="joint">🏠 Casal (Conjunto)</option>
                             </select>
                           </div>
 
@@ -1789,7 +2656,7 @@ export default function ExtraIncomeView({
                             <input
                               id="ext-notes"
                               type="text"
-                              placeholder="Opcional: posto abastecido, etanol/gasolina..."
+                              placeholder="Opcional"
                               value={form.notes}
                               onChange={(e) => setForm({ ...form, notes: e.target.value })}
                             />
@@ -1799,14 +2666,18 @@ export default function ExtraIncomeView({
                     )}
                   </div>
                 </>
-              ) : (
-                /* FORMULÁRIO PADRÃO DE AULA PARTICULAR / VENDA */
+              )}
+
+              {/* =================================================
+                  FORM 4: AULAS PARTICULARES
+                 ================================================= */}
+              {form.type === 'class' && (
                 <>
                   <div className="form-grid-2">
                     <div className="form-group">
-                      <label htmlFor="ext-date">Data da Aula / Venda *</label>
+                      <label htmlFor="ext-date-class">Data da Aula *</label>
                       <input
-                        id="ext-date"
+                        id="ext-date-class"
                         type="date"
                         required
                         value={form.date}
@@ -1822,9 +2693,9 @@ export default function ExtraIncomeView({
                     </div>
 
                     <div className="form-group">
-                      <label htmlFor="ext-week">Semana do Mês *</label>
+                      <label htmlFor="ext-week-class">Semana do Mês *</label>
                       <select
-                        id="ext-week"
+                        id="ext-week-class"
                         value={form.weekOfMonth}
                         onChange={(e) => setForm({ ...form, weekOfMonth: e.target.value })}
                       >
@@ -1837,7 +2708,7 @@ export default function ExtraIncomeView({
                     </div>
                   </div>
 
-                  {form.type === 'class' && savedStudents.length > 0 && (
+                  {savedStudents.length > 0 && (
                     <div className="form-group" style={{ marginBottom: '12px' }}>
                       <label htmlFor="ext-saved-student">Preencher Rápido (Aluno Frequente)</label>
                       <select
@@ -1867,11 +2738,7 @@ export default function ExtraIncomeView({
 
                   <div className="form-grid-2">
                     <div className="form-group">
-                      <label htmlFor="ext-title">
-                        {form.type === 'class'
-                          ? 'Matéria / Descrição da Aula *'
-                          : 'Produto / Serviço Vendido *'}
-                      </label>
+                      <label htmlFor="ext-title">Matéria / Descrição da Aula *</label>
                       <input
                         id="ext-title"
                         type="text"
@@ -1882,39 +2749,33 @@ export default function ExtraIncomeView({
                     </div>
 
                     <div className="form-group">
-                      <label htmlFor="ext-client">
-                        {form.type === 'class' ? 'Nome do Aluno / Turma' : 'Nome do Cliente'}
-                      </label>
+                      <label htmlFor="ext-client">Nome do Aluno / Turma</label>
                       <input
                         id="ext-client"
                         type="text"
                         value={form.studentOrClient}
                         onChange={(e) => setForm({ ...form, studentOrClient: e.target.value })}
                       />
-                      {form.type === 'class' && (
-                        <label
-                          className="checkbox-inline"
-                          htmlFor="ext-save-student"
-                          style={{ marginTop: '6px', fontSize: '12px' }}
-                        >
-                          <input
-                            id="ext-save-student"
-                            type="checkbox"
-                            checked={saveStudent}
-                            onChange={(e) => setSaveStudent(e.target.checked)}
-                          />
-                          <span>Salvar aluno p/ próximas aulas</span>
-                        </label>
-                      )}
+                      <label
+                        className="checkbox-inline"
+                        htmlFor="ext-save-student"
+                        style={{ marginTop: '6px', fontSize: '12px' }}
+                      >
+                        <input
+                          id="ext-save-student"
+                          type="checkbox"
+                          checked={saveStudent}
+                          onChange={(e) => setSaveStudent(e.target.checked)}
+                        />
+                        <span>Salvar aluno p/ próximas aulas</span>
+                      </label>
                     </div>
                   </div>
 
                   <div className="installment-plan-box">
                     <div className="form-grid-3">
                       <div className="form-group">
-                        <label htmlFor="ext-qty">
-                          {form.type === 'class' ? 'Horas / Aulas *' : 'Quantidade *'}
-                        </label>
+                        <label htmlFor="ext-qty">Horas / Aulas *</label>
                         <input
                           id="ext-qty"
                           type="number"
@@ -1927,9 +2788,7 @@ export default function ExtraIncomeView({
                       </div>
 
                       <div className="form-group">
-                        <label htmlFor="ext-unit">
-                          {form.type === 'class' ? 'Valor Hora (R$) *' : 'Valor Unitário (R$) *'}
-                        </label>
+                        <label htmlFor="ext-unit">Valor Hora (R$) *</label>
                         <CurrencyInput
                           id="ext-unit"
                           required
@@ -1960,9 +2819,9 @@ export default function ExtraIncomeView({
                     </div>
                   </div>
 
-                  <div className="form-grid-2">
+                  <div className="form-grid-2" style={{ marginTop: '10px' }}>
                     <div className="form-group">
-                      <label htmlFor="ext-owner-std">Quem realizou?</label>
+                      <label htmlFor="ext-owner-std">Quem ministrou?</label>
                       <select
                         id="ext-owner-std"
                         value={form.owner}
@@ -1970,6 +2829,7 @@ export default function ExtraIncomeView({
                       >
                         <option value="partner1">{couple.partner1Name}</option>
                         <option value="partner2">{couple.partner2Name}</option>
+                        <option value="joint">🏠 Casal (Conjunto)</option>
                       </select>
                     </div>
 
