@@ -76,6 +76,8 @@ export default function ExtraIncomeView({
 
   // Barra rápida inline nos Cards de Uber e Remessas de Frutas
   const [quickBatchAction, setQuickBatchAction] = useState(null); // { itemId, itemType, kind: 'earning' | 'expense', date, label, amount }
+  const [batchTableExpanded, setBatchTableExpanded] = useState({});
+  const [batchLogsExpanded, setBatchLogsExpanded] = useState({});
 
   const { extraIncomes = [], savedStudents = [], selectedMonth, couple, ownerFilter } = state;
 
@@ -961,96 +963,162 @@ export default function ExtraIncomeView({
           </div>
         </div>
 
-        {/* TABELA DETALHADA POR FRUTA DENTRO DO LOTE DA CEASA */}
-        {isFruits && Array.isArray(split.fruitBreakdown) && split.fruitBreakdown.length > 0 && (
-          <div
-            style={{
-              marginTop: '10px',
-              borderRadius: '10px',
-              overflowX: 'auto',
-              border: '1px solid var(--border-color)',
-              background: 'var(--bg-card)'
-            }}
-          >
-            <table className="data-table" style={{ margin: 0, fontSize: '12.5px' }}>
-              <thead>
-                <tr>
-                  <th style={{ padding: '7px 10px' }}>Fruta do Lote</th>
-                  <th className="text-center" style={{ padding: '7px 10px' }}>
-                    Quantidade / Estoque
-                  </th>
-                  <th className="text-center" style={{ padding: '7px 10px' }}>
-                    Valor Gasto
-                  </th>
-                  <th className="text-center" style={{ padding: '7px 10px' }}>
-                    Arrecadado (Vendas)
-                  </th>
-                  <th className="text-center" style={{ padding: '7px 10px' }}>
-                    Saldo / Spread
-                  </th>
-                  <th className="text-center" style={{ padding: '7px 10px' }}>
-                    Lançar
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {split.fruitBreakdown.map((fr) => (
-                  <tr key={fr.id}>
-                    <td style={{ padding: '7px 10px' }}>
-                      <strong>{fr.name}</strong>
-                      {fr.unitCost > 0 && (
-                        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                          Custo base: {formatCurrency(fr.unitCost)}/{fr.unit}
-                        </div>
-                      )}
-                    </td>
-                    <td className="text-center" style={{ padding: '7px 10px' }}>
-                      {fr.boughtQty > 0 ? (
-                        <div>
-                          <strong>
-                            {fr.boughtQty} {fr.unit}
-                          </strong>
-                          {fr.soldQty > 0 && (
-                            <div style={{ fontSize: '11px', color: 'var(--primary)', fontWeight: 600 }}>
-                              Vendido: {fr.soldQty} {fr.unit} · Restam {fr.remainingQty} {fr.unit}
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <span style={{ color: 'var(--text-muted)' }}>-</span>
-                      )}
-                    </td>
-                    <td className="text-center font-mono-val text-amber" style={{ padding: '7px 10px' }}>
-                      - {formatCurrency(fr.cost)}
-                    </td>
-                    <td className="text-center font-mono-val text-emerald" style={{ padding: '7px 10px' }}>
-                      <strong>+ {formatCurrency(fr.soldAmount)}</strong>
-                    </td>
-                    <td className="text-center font-mono-val" style={{ padding: '7px 10px' }}>
-                      <strong className={fr.spreadSigned < 0 ? 'text-amber' : 'text-emerald'}>
-                        {fr.spreadSigned < 0
-                          ? `Falta ${formatCurrency(Math.abs(fr.spreadSigned))}`
-                          : `+ ${formatCurrency(fr.spreadSigned)}${
-                              fr.roiPct > 0 ? ` (+${fr.roiPct}%)` : ''
-                            }`}
-                      </strong>
-                    </td>
-                    <td className="text-center" style={{ padding: '7px 10px' }}>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-soft"
-                        style={{ padding: '3px 9px', fontSize: '11.5px' }}
-                        onClick={() => handleOpenQuickBatchBar(batch, 'earning', fr)}
-                      >
-                        + Vendi
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+        {/* TABELA DETALHADA POR FRUTA DENTRO DO LOTE DA CEASA (RECOLHÍVEL E COM ROLAGEM PRÓPRIA P/ 10+ FRUTAS) */}
+        {isFruits && Array.isArray(split.fruitBreakdown) && split.fruitBreakdown.length > 0 && (() => {
+          const isFruitListOpen =
+            batchTableExpanded[batch.id] !== undefined
+              ? batchTableExpanded[batch.id]
+              : !batch.tankClosed;
+
+          return (
+            <div style={{ marginTop: '10px' }}>
+              <div className="flex-between wrap" style={{ marginBottom: isFruitListOpen ? '6px' : 0 }}>
+                <button
+                  type="button"
+                  className="btn-link"
+                  style={{ fontSize: '12.5px', fontWeight: 700, padding: 0 }}
+                  onClick={() =>
+                    setBatchTableExpanded((prev) => ({
+                      ...prev,
+                      [batch.id]: !isFruitListOpen
+                    }))
+                  }
+                >
+                  <i
+                    className={`fa-solid ${
+                      isFruitListOpen ? 'fa-chevron-up' : 'fa-chevron-down'
+                    }`}
+                  ></i>{' '}
+                  {isFruitListOpen
+                    ? `Recolher lista de frutas (${split.fruitBreakdown.length})`
+                    : `Ver todas as ${split.fruitBreakdown.length} frutas deste lote`}
+                </button>
+                {!isFruitListOpen && (
+                  <small style={{ color: 'var(--text-muted)', fontSize: '11.5px' }}>
+                    {split.fruitBreakdown
+                      .slice(0, 4)
+                      .map((f) => f.name)
+                      .join(' · ')}
+                    {split.fruitBreakdown.length > 4
+                      ? ` +${split.fruitBreakdown.length - 4}`
+                      : ''}
+                  </small>
+                )}
+              </div>
+
+              {isFruitListOpen && (
+                <div
+                  style={{
+                    borderRadius: '10px',
+                    maxHeight: '285px',
+                    overflowY: 'auto',
+                    overflowX: 'auto',
+                    border: '1px solid var(--border-color)',
+                    background: 'var(--bg-card)'
+                  }}
+                >
+                  <table className="data-table" style={{ margin: 0, fontSize: '12.5px' }}>
+                    <thead
+                      style={{
+                        position: 'sticky',
+                        top: 0,
+                        zIndex: 1,
+                        background: 'var(--bg-card)'
+                      }}
+                    >
+                      <tr>
+                        <th style={{ padding: '7px 10px' }}>Fruta do Lote</th>
+                        <th className="text-center" style={{ padding: '7px 10px' }}>
+                          Quantidade / Estoque
+                        </th>
+                        <th className="text-center" style={{ padding: '7px 10px' }}>
+                          Valor Gasto
+                        </th>
+                        <th className="text-center" style={{ padding: '7px 10px' }}>
+                          Arrecadado (Vendas)
+                        </th>
+                        <th className="text-center" style={{ padding: '7px 10px' }}>
+                          Saldo / Spread
+                        </th>
+                        <th className="text-center" style={{ padding: '7px 10px' }}>
+                          Lançar
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {split.fruitBreakdown.map((fr) => (
+                        <tr key={fr.id}>
+                          <td style={{ padding: '6px 10px' }}>
+                            <strong>{fr.name}</strong>
+                            {fr.unitCost > 0 && (
+                              <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                                Custo base: {formatCurrency(fr.unitCost)}/{fr.unit}
+                              </div>
+                            )}
+                          </td>
+                          <td className="text-center" style={{ padding: '6px 10px' }}>
+                            {fr.boughtQty > 0 ? (
+                              <div>
+                                <strong>
+                                  {fr.boughtQty} {fr.unit}
+                                </strong>
+                                {fr.soldQty > 0 && (
+                                  <div
+                                    style={{
+                                      fontSize: '11px',
+                                      color: 'var(--primary)',
+                                      fontWeight: 600
+                                    }}
+                                  >
+                                    Vendido: {fr.soldQty} {fr.unit} · Restam {fr.remainingQty}{' '}
+                                    {fr.unit}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span style={{ color: 'var(--text-muted)' }}>-</span>
+                            )}
+                          </td>
+                          <td
+                            className="text-center font-mono-val text-amber"
+                            style={{ padding: '6px 10px' }}
+                          >
+                            - {formatCurrency(fr.cost)}
+                          </td>
+                          <td
+                            className="text-center font-mono-val text-emerald"
+                            style={{ padding: '6px 10px' }}
+                          >
+                            <strong>+ {formatCurrency(fr.soldAmount)}</strong>
+                          </td>
+                          <td className="text-center font-mono-val" style={{ padding: '6px 10px' }}>
+                            <strong className={fr.spreadSigned < 0 ? 'text-amber' : 'text-emerald'}>
+                              {fr.spreadSigned < 0
+                                ? `Falta ${formatCurrency(Math.abs(fr.spreadSigned))}`
+                                : `+ ${formatCurrency(fr.spreadSigned)}${
+                                    fr.roiPct > 0 ? ` (+${fr.roiPct}%)` : ''
+                                  }`}
+                            </strong>
+                          </td>
+                          <td className="text-center" style={{ padding: '6px 10px' }}>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-soft"
+                              style={{ padding: '3px 9px', fontSize: '11.5px' }}
+                              onClick={() => handleOpenQuickBatchBar(batch, 'earning', fr)}
+                            >
+                              + Vendi
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* DIVISÃO SOBRE O LUCRO LIVRE / SPREAD */}
         {split.lucroLivre > 0 && (
@@ -1247,56 +1315,78 @@ export default function ExtraIncomeView({
           </form>
         )}
 
-        {/* HISTÓRICO DE PÍLULAS DO LOTE / TANQUE */}
-        {logs.length > 0 && (
-          <div style={{ marginTop: '10px', display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-            {logs.map((lg) => (
-              <span
-                key={lg.id}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '4px 9px',
-                  borderRadius: '999px',
-                  fontSize: '11.5px',
-                  background: 'var(--bg-card)',
-                  border: '1px solid var(--border-color)'
-                }}
-              >
-                <small style={{ color: 'var(--text-muted)' }}>
-                  {formatDateBR(lg.date).slice(0, 5)}
-                </small>
-                <span>
-                  {lg.label}
-                  {Number(lg.qtySold) > 0 ? ` (${lg.qtySold}${lg.unit || ''})` : ''}
+        {/* HISTÓRICO DE PÍLULAS DO LOTE / TANQUE (COMPACTADO SE > 5 ITENS) */}
+        {logs.length > 0 && (() => {
+          const showAllLogs = Boolean(batchLogsExpanded[batch.id]) || logs.length <= 5;
+          const visibleLogs = showAllLogs ? logs : logs.slice(-5);
+
+          return (
+            <div style={{ marginTop: '10px', display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
+              {visibleLogs.map((lg) => (
+                <span
+                  key={lg.id}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '4px 9px',
+                    borderRadius: '999px',
+                    fontSize: '11.5px',
+                    background: 'var(--bg-card)',
+                    border: '1px solid var(--border-color)'
+                  }}
+                >
+                  <small style={{ color: 'var(--text-muted)' }}>
+                    {formatDateBR(lg.date).slice(0, 5)}
+                  </small>
+                  <span>
+                    {lg.label}
+                    {Number(lg.qtySold) > 0 ? ` (${lg.qtySold}${lg.unit || ''})` : ''}
+                  </span>
+                  <strong className={lg.kind === 'expense' ? 'text-amber' : 'text-emerald'}>
+                    {lg.kind === 'expense' ? '-' : '+'}
+                    {formatCurrency(lg.amount)}
+                  </strong>
+                  {onRemoveUberTankLog && (
+                    <button
+                      type="button"
+                      title="Remover este item"
+                      onClick={() => onRemoveUberTankLog(batch.id, lg.id)}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        color: 'var(--text-muted)',
+                        cursor: 'pointer',
+                        padding: '0 2px',
+                        fontSize: '13px',
+                        lineHeight: 1
+                      }}
+                    >
+                      ×
+                    </button>
+                  )}
                 </span>
-                <strong className={lg.kind === 'expense' ? 'text-amber' : 'text-emerald'}>
-                  {lg.kind === 'expense' ? '-' : '+'}
-                  {formatCurrency(lg.amount)}
-                </strong>
-                {onRemoveUberTankLog && (
-                  <button
-                    type="button"
-                    title="Remover este item"
-                    onClick={() => onRemoveUberTankLog(batch.id, lg.id)}
-                    style={{
-                      border: 'none',
-                      background: 'transparent',
-                      color: 'var(--text-muted)',
-                      cursor: 'pointer',
-                      padding: '0 2px',
-                      fontSize: '13px',
-                      lineHeight: 1
-                    }}
-                  >
-                    ×
-                  </button>
-                )}
-              </span>
-            ))}
-          </div>
-        )}
+              ))}
+              {logs.length > 5 && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-soft"
+                  style={{ padding: '3px 9px', fontSize: '11.5px', borderRadius: '999px' }}
+                  onClick={() =>
+                    setBatchLogsExpanded((prev) => ({
+                      ...prev,
+                      [batch.id]: !showAllLogs
+                    }))
+                  }
+                >
+                  {showAllLogs
+                    ? 'Mostrar menos ▴'
+                    : `+ Ver mais ${logs.length - 5} vendas ▾`}
+                </button>
+              )}
+            </div>
+          );
+        })()}
       </div>
     );
   };
@@ -2469,134 +2559,170 @@ export default function ExtraIncomeView({
                       </div>
                     </div>
 
-                    {/* LISTA DE FRUTAS DO LOTE COM QTD (KG / UN), CUSTO GASTO E JÁ VENDIDO */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      {(form.fruitItems || []).map((row, idx) => {
-                        const qtyNum = Math.max(0, Number(row.boughtQty) || 0);
-                        const costNum = Math.max(0, Number(row.cost) || 0);
-                        const unitCostCalc = qtyNum > 0 && costNum > 0 ? costNum / qtyNum : 0;
+                    {/* CABEÇALHO ÚNICO FIXO + LISTA COMPACTA COM ROLAGEM INTERNA (SUPORTA 10, 15, 20+ FRUTAS SEM ESTICAR O MODAL!) */}
+                    <div
+                      style={{
+                        borderRadius: '10px',
+                        border: '1px solid var(--border-color)',
+                        background: 'var(--bg-card)',
+                        overflow: 'hidden'
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: '1.35fr 74px 82px 1fr 1fr 34px',
+                          gap: '6px',
+                          padding: '7px 10px',
+                          background: 'var(--bg-subtle)',
+                          borderBottom: '1px solid var(--border-color)',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          color: 'var(--text-secondary)'
+                        }}
+                      >
+                        <span>Fruta ({(form.fruitItems || []).length}) *</span>
+                        <span>Qtd *</span>
+                        <span>Tipo</span>
+                        <span>Gasto (R$) *</span>
+                        <span>Já Vendido</span>
+                        <span></span>
+                      </div>
 
-                        const updateRow = (patch) => {
-                          setForm((prev) => ({
-                            ...prev,
-                            fruitItems: (prev.fruitItems || []).map((r, i) =>
-                              i === idx ? { ...r, ...patch } : r
-                            )
-                          }));
-                        };
+                      <div
+                        style={{
+                          maxHeight: '250px',
+                          overflowY: 'auto',
+                          padding: '6px 8px',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '6px'
+                        }}
+                      >
+                        {(form.fruitItems || []).map((row, idx) => {
+                          const qtyNum = Math.max(0, Number(row.boughtQty) || 0);
+                          const costNum = Math.max(0, Number(row.cost) || 0);
+                          const unitCostCalc = qtyNum > 0 && costNum > 0 ? costNum / qtyNum : 0;
 
-                        return (
-                          <div
-                            key={row.id || idx}
-                            style={{
-                              display: 'grid',
-                              gridTemplateColumns: '1.35fr 80px 82px 1fr 1fr auto',
-                              gap: '6px',
-                              alignItems: 'end',
-                              padding: '8px',
-                              borderRadius: '8px',
-                              background: 'var(--bg-card)',
-                              border: '1px solid var(--border-color)'
-                            }}
-                          >
-                            <div className="form-group" style={{ marginBottom: 0 }}>
-                              <label htmlFor={`fr-name-${idx}`} style={{ fontSize: '11px' }}>
-                                Fruta *
-                              </label>
-                              <input
-                                id={`fr-name-${idx}`}
-                                type="text"
-                                required
-                                placeholder="Ex: Morango"
-                                value={row.name}
-                                onChange={(e) => updateRow({ name: e.target.value })}
-                                style={{ padding: '6px 8px', fontSize: '12.5px' }}
-                              />
+                          const updateRow = (patch) => {
+                            setForm((prev) => ({
+                              ...prev,
+                              fruitItems: (prev.fruitItems || []).map((r, i) =>
+                                i === idx ? { ...r, ...patch } : r
+                              )
+                            }));
+                          };
+
+                          return (
+                            <div
+                              key={row.id || idx}
+                              style={{
+                                display: 'grid',
+                                gridTemplateColumns: '1.35fr 74px 82px 1fr 1fr 34px',
+                                gap: '6px',
+                                alignItems: 'start'
+                              }}
+                            >
+                              <div>
+                                <input
+                                  id={`fr-name-${idx}`}
+                                  aria-label={`Nome da fruta ${idx + 1}`}
+                                  type="text"
+                                  required
+                                  placeholder="Ex: Morango"
+                                  value={row.name}
+                                  onChange={(e) => updateRow({ name: e.target.value })}
+                                  style={{ padding: '6px 8px', fontSize: '12.5px', width: '100%' }}
+                                />
+                              </div>
+
+                              <div>
+                                <input
+                                  id={`fr-qty-${idx}`}
+                                  aria-label={`Quantidade da fruta ${idx + 1}`}
+                                  type="number"
+                                  step="any"
+                                  min="0"
+                                  placeholder="2"
+                                  value={row.boughtQty}
+                                  onChange={(e) => updateRow({ boughtQty: e.target.value })}
+                                  style={{ padding: '6px 8px', fontSize: '12.5px', width: '100%' }}
+                                />
+                              </div>
+
+                              <div>
+                                <select
+                                  id={`fr-unit-${idx}`}
+                                  aria-label={`Unidade da fruta ${idx + 1}`}
+                                  value={row.unit || 'kg'}
+                                  onChange={(e) => updateRow({ unit: e.target.value })}
+                                  style={{ padding: '6px 5px', fontSize: '12.5px', width: '100%' }}
+                                >
+                                  {FRUIT_UNITS.map((u) => (
+                                    <option key={u.id} value={u.id}>
+                                      {u.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              <div>
+                                <CurrencyInput
+                                  id={`fr-cost-${idx}`}
+                                  aria-label={`Valor gasto na fruta ${idx + 1}`}
+                                  placeholder="0,00"
+                                  value={row.cost}
+                                  onChange={(e) => updateRow({ cost: e.target.value })}
+                                  style={{ padding: '6px 8px', fontSize: '12.5px', width: '100%' }}
+                                />
+                                {unitCostCalc > 0 && (
+                                  <small
+                                    style={{
+                                      fontSize: '10px',
+                                      color: 'var(--primary)',
+                                      fontWeight: 600,
+                                      display: 'block',
+                                      marginTop: '2px'
+                                    }}
+                                  >
+                                    {formatCurrency(unitCostCalc)}/{row.unit || 'kg'}
+                                  </small>
+                                )}
+                              </div>
+
+                              <div>
+                                <CurrencyInput
+                                  id={`fr-sold-${idx}`}
+                                  aria-label={`Valor já vendido da fruta ${idx + 1}`}
+                                  placeholder="0,00"
+                                  value={row.initialSold}
+                                  onChange={(e) => updateRow({ initialSold: e.target.value })}
+                                  style={{ padding: '6px 8px', fontSize: '12.5px', width: '100%' }}
+                                />
+                              </div>
+
+                              <div style={{ display: 'flex', justifyContent: 'center' }}>
+                                {(form.fruitItems || []).length > 1 && (
+                                  <button
+                                    type="button"
+                                    className="icon-btn danger"
+                                    title="Remover fruta do lote"
+                                    style={{ height: '32px', width: '32px' }}
+                                    onClick={() =>
+                                      setForm((prev) => ({
+                                        ...prev,
+                                        fruitItems: prev.fruitItems.filter((_, i) => i !== idx)
+                                      }))
+                                    }
+                                  >
+                                    <i className="fa-solid fa-trash"></i>
+                                  </button>
+                                )}
+                              </div>
                             </div>
-
-                            <div className="form-group" style={{ marginBottom: 0 }}>
-                              <label htmlFor={`fr-qty-${idx}`} style={{ fontSize: '11px' }}>
-                                Qtd *
-                              </label>
-                              <input
-                                id={`fr-qty-${idx}`}
-                                type="number"
-                                step="any"
-                                min="0"
-                                placeholder="2"
-                                value={row.boughtQty}
-                                onChange={(e) => updateRow({ boughtQty: e.target.value })}
-                                style={{ padding: '6px 8px', fontSize: '12.5px' }}
-                              />
-                            </div>
-
-                            <div className="form-group" style={{ marginBottom: 0 }}>
-                              <label htmlFor={`fr-unit-${idx}`} style={{ fontSize: '11px' }}>
-                                Tipo
-                              </label>
-                              <select
-                                id={`fr-unit-${idx}`}
-                                value={row.unit || 'kg'}
-                                onChange={(e) => updateRow({ unit: e.target.value })}
-                                style={{ padding: '6px 6px', fontSize: '12.5px' }}
-                              >
-                                {FRUIT_UNITS.map((u) => (
-                                  <option key={u.id} value={u.id}>
-                                    {u.label}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-
-                            <div className="form-group" style={{ marginBottom: 0 }}>
-                              <label htmlFor={`fr-cost-${idx}`} style={{ fontSize: '11px' }}>
-                                Gasto (R$) *
-                              </label>
-                              <CurrencyInput
-                                id={`fr-cost-${idx}`}
-                                placeholder="50,00"
-                                value={row.cost}
-                                onChange={(e) => updateRow({ cost: e.target.value })}
-                                style={{ padding: '6px 8px', fontSize: '12.5px' }}
-                              />
-                              {unitCostCalc > 0 && (
-                                <small style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block' }}>
-                                  {formatCurrency(unitCostCalc)}/{row.unit || 'kg'}
-                                </small>
-                              )}
-                            </div>
-
-                            <div className="form-group" style={{ marginBottom: 0 }}>
-                              <label htmlFor={`fr-sold-${idx}`} style={{ fontSize: '11px' }}>
-                                Já Vendido (R$)
-                              </label>
-                              <CurrencyInput
-                                id={`fr-sold-${idx}`}
-                                placeholder="0,00"
-                                value={row.initialSold}
-                                onChange={(e) => updateRow({ initialSold: e.target.value })}
-                                style={{ padding: '6px 8px', fontSize: '12.5px' }}
-                              />
-                            </div>
-
-                            {(form.fruitItems || []).length > 1 && (
-                              <button
-                                type="button"
-                                className="icon-btn danger"
-                                title="Remover fruta do lote"
-                                onClick={() =>
-                                  setForm((prev) => ({
-                                    ...prev,
-                                    fruitItems: prev.fruitItems.filter((_, i) => i !== idx)
-                                  }))
-                                }
-                              >
-                                <i className="fa-solid fa-trash"></i>
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
 
                     <div className="form-grid-2" style={{ marginTop: '10px' }}>
