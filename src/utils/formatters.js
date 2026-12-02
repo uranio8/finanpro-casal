@@ -135,6 +135,88 @@ export function addMonthsToDate(dateStr, monthsToAdd) {
   return `${targetYear}-${mm}-${dd}`;
 }
 
+export function addDaysToDate(dateStr, daysDelta) {
+  if (!dateStr || !dateStr.includes('-')) return dateStr;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d + Number(daysDelta || 0));
+  const ny = dt.getFullYear();
+  const nm = String(dt.getMonth() + 1).padStart(2, '0');
+  const nd = String(dt.getDate()).padStart(2, '0');
+  return `${ny}-${nm}-${nd}`;
+}
+
+export function getAutoWeekOfMonth(dateStr) {
+  if (!dateStr || !dateStr.includes('-')) return 'Semana 1';
+  const day = parseInt(dateStr.split('-')[2], 10) || 1;
+  if (day <= 7) return 'Semana 1';
+  if (day <= 14) return 'Semana 2';
+  if (day <= 21) return 'Semana 3';
+  if (day <= 28) return 'Semana 4';
+  return 'Semana 5';
+}
+
+export function computeTankMonthSplit(startDateStr, daysCount = 1, fuelCost = 0) {
+  const safeDays = Math.max(1, Math.round(Number(daysCount) || 1));
+  const safeFuel = Math.max(0, Number(fuelCost) || 0);
+  if (!startDateStr || !startDateStr.includes('-')) {
+    return {
+      crossesMonth: false,
+      startYm: '',
+      nextYm: '',
+      endDate: startDateStr || '',
+      daysInCurrMonth: safeDays,
+      daysInNextMonth: 0,
+      currMonthFuel: safeFuel,
+      nextMonthFuel: 0
+    };
+  }
+
+  const startYm = startDateStr.slice(0, 7);
+  const endDate = addDaysToDate(startDateStr, safeDays - 1);
+  let daysInCurrMonth = 0;
+  let daysInNextMonth = 0;
+  let nextYm = '';
+
+  for (let i = 0; i < safeDays; i++) {
+    const dStr = addDaysToDate(startDateStr, i);
+    const ym = dStr.slice(0, 7);
+    if (ym === startYm) {
+      daysInCurrMonth++;
+    } else {
+      daysInNextMonth++;
+      if (!nextYm) nextYm = ym;
+    }
+  }
+
+  const crossesMonth = daysInNextMonth > 0 && Boolean(nextYm);
+  if (!crossesMonth || safeFuel <= 0) {
+    return {
+      crossesMonth: false,
+      startYm,
+      nextYm: nextYm || shiftYearMonth(startYm, 1),
+      endDate,
+      daysInCurrMonth: safeDays,
+      daysInNextMonth: 0,
+      currMonthFuel: safeFuel,
+      nextMonthFuel: 0
+    };
+  }
+
+  const nextMonthFuel = Math.floor(((safeFuel * daysInNextMonth) / safeDays) * 100) / 100;
+  const currMonthFuel = Number((safeFuel - nextMonthFuel).toFixed(2));
+
+  return {
+    crossesMonth: true,
+    startYm,
+    nextYm,
+    endDate,
+    daysInCurrMonth,
+    daysInNextMonth,
+    currMonthFuel,
+    nextMonthFuel
+  };
+}
+
 export function buildSafeDueDate(yearMonth, day = 15) {
   if (!yearMonth || !yearMonth.includes('-')) return `${yearMonth || '2026-11'}-15`;
   const [y, m] = yearMonth.split('-').map(Number);
@@ -246,23 +328,39 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
     return true;
   });
 
+  const getItemRawGross = (i) =>
+    i.grossAmount !== undefined
+      ? Math.max(0, Number(i.grossAmount || 0))
+      : Math.max(0, Number(i.amount || 0)) + Math.max(0, Number(i.fuelCost || 0));
+
+  const getItemFuel = (i) => Math.max(0, Number(i.fuelCost || 0));
+  const getItemStreetCost = (i) => Math.max(0, Number(i.extraStreetCost || 0));
+  const getItemMaintReserve = (i) => Math.max(0, Number(i.maintenanceReserveAmount || 0));
+  const getItemDeductions = (i) =>
+    Number((getItemFuel(i) + getItemStreetCost(i) + getItemMaintReserve(i)).toFixed(2));
+  const getItemSignedNet = (i) =>
+    Number((getItemRawGross(i) - getItemDeductions(i)).toFixed(2));
+
   const weekFuelMap = state.weeklyExtraFuelCosts?.[ym] || {};
   const weeks = ['Semana 1', 'Semana 2', 'Semana 3', 'Semana 4', 'Semana 5'];
 
   let totalWeeklyFuel = 0;
   let p1WeeklyFuel = 0;
   let p2WeeklyFuel = 0;
-  let p1ReceivedFuel = 0;
-  let p2ReceivedFuel = 0;
 
   const byWeek = {};
   weeks.forEach((weekLabel) => {
     const rawFuel = Math.max(0, Number(weekFuelMap[weekLabel] || 0));
     const weekItems = monthExtras.filter((i) => i.weekOfMonth === weekLabel);
-    const weekGross = weekItems.reduce((a, i) => a + Number(i.amount || 0), 0);
-    const weekReceivedGross = weekItems
+    const weekRawGross = weekItems.reduce((a, i) => a + getItemRawGross(i), 0);
+    const weekItemFuel = weekItems.reduce((a, i) => a + getItemFuel(i), 0);
+    const weekItemStreet = weekItems.reduce((a, i) => a + getItemStreetCost(i), 0);
+    const weekItemMaint = weekItems.reduce((a, i) => a + getItemMaintReserve(i), 0);
+    const weekItemDeductions = weekItemFuel + weekItemStreet + weekItemMaint;
+    const weekSignedSum = weekItems.reduce((a, i) => a + getItemSignedNet(i), 0);
+    const weekReceivedSignedSum = weekItems
       .filter((i) => i.status === 'received')
-      .reduce((a, i) => a + Number(i.amount || 0), 0);
+      .reduce((a, i) => a + getItemSignedNet(i), 0);
 
     const hasP1 = weekItems.some((i) => i.owner === 'partner1');
     const hasP2 = weekItems.some((i) => i.owner === 'partner2');
@@ -280,58 +378,144 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
       p2WeeklyFuel += appliedFuel;
     }
 
-    const weekNet = Math.max(0, Number((weekGross - appliedFuel).toFixed(2)));
-    const weekReceivedNet = Math.max(0, Number((weekReceivedGross - appliedFuel).toFixed(2)));
+    const totalWeekFuelAndCosts = Number((appliedFuel + weekItemDeductions).toFixed(2));
+    const weekNet = Math.max(0, Number((weekSignedSum - appliedFuel).toFixed(2)));
+    const weekReceivedNet = Math.max(
+      0,
+      Math.min(weekNet, Number((weekReceivedSignedSum - appliedFuel).toFixed(2)))
+    );
     const weekPendingNet = Math.max(0, Number((weekNet - weekReceivedNet).toFixed(2)));
-    const fuelCarryOver = Math.max(0, Number((appliedFuel - weekGross).toFixed(2)));
+    const fuelCarryOver = Math.max(0, Number((appliedFuel - weekSignedSum).toFixed(2)));
 
     byWeek[weekLabel] = {
       weekLabel,
       count: weekItems.length,
-      gross: Number(weekGross.toFixed(2)),
+      gross: Number(Math.max(0, weekSignedSum).toFixed(2)),
+      rawGross: Number(weekRawGross.toFixed(2)),
       weeklyFuel: Number(appliedFuel.toFixed(2)),
+      itemFuel: Number(weekItemFuel.toFixed(2)),
+      totalWeekCosts: totalWeekFuelAndCosts,
       fuelCarryOver,
       net: weekNet,
-      receivedGross: Number(weekReceivedGross.toFixed(2)),
+      receivedGross: Number(Math.max(0, weekReceivedSignedSum).toFixed(2)),
       receivedNet: weekReceivedNet,
       pendingNet: weekPendingNet,
       classesCount: weekItems
         .filter((i) => i.type === 'class')
         .reduce((a, i) => a + Number(i.hoursOrQty || 0), 0),
+      uberDaysCount: weekItems
+        .filter((i) => i.type === 'uber' && i.uberEntryMode !== 'fuel_only')
+        .reduce((a, i) => a + Math.max(1, Number(i.daysCount || 1)), 0),
       targetOwner
     };
   });
 
-  const sumBy = (pred) =>
-    monthExtras.filter(pred).reduce((a, i) => a + Number(i.amount || 0), 0);
+  const sumSignedBy = (pred) =>
+    monthExtras.filter(pred).reduce((a, i) => a + getItemSignedNet(i), 0);
 
-  const p1Gross = sumBy((i) => i.owner === 'partner1');
-  const p2Gross = sumBy((i) => i.owner === 'partner2');
-  const p1ReceivedGross = sumBy((i) => i.owner === 'partner1' && i.status === 'received');
-  const p2ReceivedGross = sumBy((i) => i.owner === 'partner2' && i.status === 'received');
-  const p1TitheableGross = sumBy(
+  const p1SignedGross = sumSignedBy((i) => i.owner === 'partner1');
+  const p2SignedGross = sumSignedBy((i) => i.owner === 'partner2');
+  const p1ReceivedSigned = sumSignedBy((i) => i.owner === 'partner1' && i.status === 'received');
+  const p2ReceivedSigned = sumSignedBy((i) => i.owner === 'partner2' && i.status === 'received');
+  const p1TitheableSigned = sumSignedBy(
     (i) => i.owner === 'partner1' && i.status === 'received' && i.applyTitheAndOffering !== false
   );
-  const p2TitheableGross = sumBy(
+  const p2TitheableSigned = sumSignedBy(
     (i) => i.owner === 'partner2' && i.status === 'received' && i.applyTitheAndOffering !== false
   );
 
-  // Desconta o total de gasolina do mês inteiro (para que abastecimentos que duram 2 semanas não percam excedente)
-  const p1Net = Math.max(0, Number((p1Gross - p1WeeklyFuel).toFixed(2)));
-  const p2Net = Math.max(0, Number((p2Gross - p2WeeklyFuel).toFixed(2)));
-  const p1ReceivedNet = Math.max(0, Number((p1ReceivedGross - p1WeeklyFuel).toFixed(2)));
-  const p2ReceivedNet = Math.max(0, Number((p2ReceivedGross - p2WeeklyFuel).toFixed(2)));
-  const p1TitheableNet = Math.max(0, Number((p1TitheableGross - p1WeeklyFuel).toFixed(2)));
-  const p2TitheableNet = Math.max(0, Number((p2TitheableGross - p2WeeklyFuel).toFixed(2)));
+  // Desconta o total de gasolina do mês inteiro (para que abastecimentos de 3-4 dias ou 2 semanas nunca percam excedente)
+  const p1Net = Math.max(0, Number((p1SignedGross - p1WeeklyFuel).toFixed(2)));
+  const p2Net = Math.max(0, Number((p2SignedGross - p2WeeklyFuel).toFixed(2)));
+  const p1ReceivedNet = Math.max(
+    0,
+    Math.min(p1Net, Number((p1ReceivedSigned - p1WeeklyFuel).toFixed(2)))
+  );
+  const p2ReceivedNet = Math.max(
+    0,
+    Math.min(p2Net, Number((p2ReceivedSigned - p2WeeklyFuel).toFixed(2)))
+  );
+  const p1TitheableNet = Math.max(0, Number((p1TitheableSigned - p1WeeklyFuel).toFixed(2)));
+  const p2TitheableNet = Math.max(0, Number((p2TitheableSigned - p2WeeklyFuel).toFixed(2)));
 
-  const totalGross = Number((p1Gross + p2Gross).toFixed(2));
+  const totalRawGross = Number(
+    monthExtras.reduce((a, i) => a + getItemRawGross(i), 0).toFixed(2)
+  );
+  const totalItemFuel = Number(
+    monthExtras.reduce((a, i) => a + getItemFuel(i), 0).toFixed(2)
+  );
+  const totalStreetCost = Number(
+    monthExtras.reduce((a, i) => a + getItemStreetCost(i), 0).toFixed(2)
+  );
+  const totalMaintenanceReserve = Number(
+    monthExtras.reduce((a, i) => a + getItemMaintReserve(i), 0).toFixed(2)
+  );
+
+  const totalGross = Number(Math.max(0, p1SignedGross + p2SignedGross).toFixed(2));
   const totalNet = Number((p1Net + p2Net).toFixed(2));
   const totalReceivedNet = Number((p1ReceivedNet + p2ReceivedNet).toFixed(2));
   const totalPendingNet = Math.max(0, Number((totalNet - totalReceivedNet).toFixed(2)));
 
+  // Resumo específico da operação de Uber / Apps de Transporte no mês
+  const uberItems = monthExtras.filter((i) => i.type === 'uber');
+  const uberGross = Number(uberItems.reduce((a, i) => a + getItemRawGross(i), 0).toFixed(2));
+  const uberItemFuel = Number(uberItems.reduce((a, i) => a + getItemFuel(i), 0).toFixed(2));
+  const uberStreetCost = Number(uberItems.reduce((a, i) => a + getItemStreetCost(i), 0).toFixed(2));
+  const uberMaintReserve = Number(
+    uberItems.reduce((a, i) => a + getItemMaintReserve(i), 0).toFixed(2)
+  );
+  const uberPendingMaintTransfer = Number(
+    uberItems
+      .filter((i) => !i.maintenanceTransferredToGoal)
+      .reduce((a, i) => a + getItemMaintReserve(i), 0)
+      .toFixed(2)
+  );
+  const uberDaysDriven = uberItems
+    .filter((i) => i.uberEntryMode !== 'fuel_only')
+    .reduce((a, i) => a + Math.max(1, Number(i.daysCount || 1)), 0);
+  const uberHours = Number(
+    uberItems.reduce((a, i) => a + Math.max(0, Number(i.onlineHours || 0)), 0).toFixed(1)
+  );
+  const uberTrips = uberItems.reduce((a, i) => a + Math.max(0, parseInt(i.tripsCount, 10) || 0), 0);
+  const uberKm = Number(
+    uberItems.reduce((a, i) => a + Math.max(0, Number(i.kmDriven || 0)), 0).toFixed(1)
+  );
+  const uberOperationalNet = Math.max(
+    0,
+    Number((uberGross - uberItemFuel - uberStreetCost).toFixed(2))
+  );
+  const uberFreeNet = Math.max(
+    0,
+    Number((uberOperationalNet - uberMaintReserve).toFixed(2))
+  );
+
+  const uberSummary = {
+    count: uberItems.length,
+    daysDriven: uberDaysDriven,
+    gross: uberGross,
+    fuel: uberItemFuel,
+    streetCost: uberStreetCost,
+    maintenanceReserve: uberMaintReserve,
+    pendingMaintenanceTransfer: uberPendingMaintTransfer,
+    operationalNet: uberOperationalNet,
+    freeNet: uberFreeNet,
+    totalHours: uberHours,
+    totalTrips: uberTrips,
+    totalKm: uberKm,
+    netPerDay: uberDaysDriven > 0 ? Number((uberOperationalNet / uberDaysDriven).toFixed(2)) : 0,
+    netPerHour: uberHours > 0 ? Number((uberOperationalNet / uberHours).toFixed(2)) : 0,
+    grossPerKm: uberKm > 0 ? Number((uberGross / uberKm).toFixed(2)) : 0,
+    netPerKm: uberKm > 0 ? Number((uberOperationalNet / uberKm).toFixed(2)) : 0,
+    fuelPct: uberGross > 0 ? Math.round(((uberItemFuel + uberStreetCost) / uberGross) * 100) : 0
+  };
+
   return {
     byWeek,
     totalWeeklyFuel: Number(totalWeeklyFuel.toFixed(2)),
+    totalItemFuel,
+    totalStreetCost,
+    totalMaintenanceReserve,
+    totalRawGross,
     totalGross,
     totalNet,
     totalReceivedNet,
@@ -343,7 +527,8 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
     p1TitheableNet,
     p2TitheableNet,
     p1PendingNet: Math.max(0, Number((p1Net - p1ReceivedNet).toFixed(2))),
-    p2PendingNet: Math.max(0, Number((p2Net - p2ReceivedNet).toFixed(2)))
+    p2PendingNet: Math.max(0, Number((p2Net - p2ReceivedNet).toFixed(2))),
+    uberSummary
   };
 }
 

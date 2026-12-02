@@ -5,6 +5,7 @@ import {
   getMonthLabel,
   shiftYearMonth,
   getEffectiveMonthIncome,
+  getMonthlyExtraNetSummary,
   addMonthsToDate,
   buildSafeDueDate,
   getCategories
@@ -406,10 +407,7 @@ export default function CommitmentsView({
     for (let i = 0; i < 12; i++) {
       const ym = shiftYearMonth(baseStartYm, i);
       const eff = getEffectiveMonthIncome(state, ym);
-      const monthExtras = (state.extraIncomes || []).filter(
-        (ex) => ex.date && ex.date.startsWith(ym)
-      );
-      const extraTotal = monthExtras.reduce((a, ex) => a + Number(ex.amount || 0), 0);
+      const extraTotal = getMonthlyExtraNetSummary(state, ym).totalNet;
 
       const p1Tithe = ((eff.partner1Income || 0) * (tithePct + p1Off)) / 100;
       const p2Tithe = ((eff.partner2Income || 0) * (tithePct + p2Off)) / 100;

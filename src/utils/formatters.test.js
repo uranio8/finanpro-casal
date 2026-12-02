@@ -7,6 +7,7 @@ import {
   generateInstallmentSchedule,
   getMonthlyExtraNetSummary,
   getMonthlyCdiReserveSummary,
+  computeTankMonthSplit,
   syncMonthIncomeAndTitheTransactions
 } from './formatters';
 
@@ -122,6 +123,121 @@ describe('getMonthlyExtraNetSummary', () => {
     expect(summary.totalNet).toBe(145);
     expect(summary.p1TitheableNet).toBe(145);
     expect(summary.byWeek['Semana 1'].fuelCarryOver).toBe(80);
+  });
+
+  it('handles Uber 4-day tank cycles, street costs, maintenance reserve, and separate refuel entries across weeks', () => {
+    const state = {
+      extraIncomes: [
+        // Ciclo de 4 dias fechado
+        {
+          id: 'u1',
+          type: 'uber',
+          uberEntryMode: 'cycle',
+          appPlatform: 'Uber + 99',
+          date: '2026-12-02',
+          weekOfMonth: 'Semana 1',
+          daysCount: 4,
+          grossAmount: 600,
+          fuelCost: 150,
+          extraStreetCost: 20,
+          maintenanceReservePct: 10,
+          maintenanceReserveAmount: 43, // 10% of (600 - 150 - 20 = 430)
+          onlineHours: 16,
+          tripsCount: 34,
+          kmDriven: 250,
+          amount: 387,
+          owner: 'partner1',
+          status: 'received',
+          applyTitheAndOffering: true
+        },
+        // Abastecimento avulso na sexta-feira da Semana 2 (R$ 200 p/ 4 dias) com ganho menor no 1º dia
+        {
+          id: 'u2',
+          type: 'uber',
+          uberEntryMode: 'fuel_only',
+          appPlatform: 'Uber',
+          date: '2026-12-11',
+          weekOfMonth: 'Semana 2',
+          daysCount: 4,
+          grossAmount: 0,
+          fuelCost: 200,
+          amount: -200,
+          owner: 'partner1',
+          status: 'received',
+          applyTitheAndOffering: true
+        },
+        // Corridas avulsas na Semana 2 (R$ 120) e Semana 3 (R$ 330) usando aquele mesmo tanque de R$ 200
+        {
+          id: 'u3',
+          type: 'uber',
+          uberEntryMode: 'daily',
+          appPlatform: 'Uber',
+          date: '2026-12-12',
+          weekOfMonth: 'Semana 2',
+          daysCount: 1,
+          grossAmount: 120,
+          fuelCost: 0,
+          onlineHours: 4,
+          kmDriven: 50,
+          amount: 120,
+          owner: 'partner1',
+          status: 'received',
+          applyTitheAndOffering: true
+        },
+        {
+          id: 'u4',
+          type: 'uber',
+          uberEntryMode: 'daily',
+          appPlatform: 'Uber',
+          date: '2026-12-15',
+          weekOfMonth: 'Semana 3',
+          daysCount: 2,
+          grossAmount: 330,
+          fuelCost: 0,
+          onlineHours: 10,
+          kmDriven: 150,
+          amount: 330,
+          owner: 'partner1',
+          status: 'received',
+          applyTitheAndOffering: true
+        }
+      ],
+      weeklyExtraFuelCosts: {}
+    };
+
+    const summary = getMonthlyExtraNetSummary(state, '2026-12');
+    // Total Uber Gross = 600 + 0 + 120 + 330 = 1050
+    // Total Uber Fuel = 150 + 200 = 350 | Street = 20 | Operational Net = 1050 - 350 - 20 = 680
+    // Maintenance Reserve = 43 | Free Net = 680 - 43 = 637
+    expect(summary.uberSummary.gross).toBe(1050);
+    expect(summary.uberSummary.fuel).toBe(350);
+    expect(summary.uberSummary.streetCost).toBe(20);
+    expect(summary.uberSummary.operationalNet).toBe(680);
+    expect(summary.uberSummary.maintenanceReserve).toBe(43);
+    expect(summary.uberSummary.freeNet).toBe(637);
+    expect(summary.uberSummary.daysDriven).toBe(7); // 4 + 1 + 2 (fuel_only doesn't double count days)
+    expect(summary.uberSummary.totalHours).toBe(30);
+    expect(summary.uberSummary.totalKm).toBe(450);
+    expect(summary.totalNet).toBe(637);
+    // Semana 2 had 120 gross and 200 fuel -> 80 carryover automatically absorbed in monthly total!
+    expect(summary.byWeek['Semana 2'].net).toBe(0);
+    expect(summary.byWeek['Semana 2'].fuelCarryOver).toBe(80);
+  });
+
+  it('splits multi-day tank fuel proportionally across month boundary without losing cents', () => {
+    const splitEven = computeTankMonthSplit('2026-12-30', 4, 200);
+    expect(splitEven.crossesMonth).toBe(true);
+    expect(splitEven.daysInCurrMonth).toBe(2);
+    expect(splitEven.daysInNextMonth).toBe(2);
+    expect(splitEven.nextYm).toBe('2027-01');
+    expect(splitEven.currMonthFuel).toBe(100);
+    expect(splitEven.nextMonthFuel).toBe(100);
+
+    const splitOdd = computeTankMonthSplit('2026-12-31', 3, 100);
+    expect(splitOdd.crossesMonth).toBe(true);
+    expect(splitOdd.daysInCurrMonth).toBe(1);
+    expect(splitOdd.daysInNextMonth).toBe(2);
+    expect(Number((splitOdd.currMonthFuel + splitOdd.nextMonthFuel).toFixed(2))).toBe(100);
   });
 });
 

@@ -919,26 +919,49 @@ export default function App() {
     showToast('Lançamento removido.');
   };
 
-  // Extra Income (Aulas Particulares & Vendas) Handlers — Sincronizados automaticamente com Primícias na Agenda
-  const handleAddExtraIncome = (itemData) => {
+  // Extra Income (Uber, Aulas Particulares & Vendas) Handlers — Sincronizados automaticamente com Primícias na Agenda
+  const handleAddExtraIncome = (itemData, companionNextMonthItem = null) => {
+    const baseTs = Date.now();
     const newItem = {
-      id: `ext-${Date.now()}`,
+      id: `ext-${baseTs}`,
       ...itemData
     };
+    const itemsToAdd = [newItem];
+    if (companionNextMonthItem) {
+      itemsToAdd.push({
+        id: `ext-${baseTs + 1}`,
+        ...companionNextMonthItem
+      });
+    }
+
     setState((prev) => {
-      const nextExtraIncomes = [...(prev.extraIncomes || []), newItem];
+      const nextExtraIncomes = [...(prev.extraIncomes || []), ...itemsToAdd];
       const targetYm = newItem.date ? newItem.date.slice(0, 7) : prev.selectedMonth;
-      const nextState = {
+      let nextState = {
         ...prev,
         extraIncomes: nextExtraIncomes
       };
-      return {
+      nextState = {
         ...nextState,
         transactions: syncMonthIncomeAndTitheTransactions(nextState, targetYm)
       };
+      if (companionNextMonthItem?.date) {
+        const compYm = companionNextMonthItem.date.slice(0, 7);
+        if (compYm !== targetYm) {
+          nextState = {
+            ...nextState,
+            transactions: syncMonthIncomeAndTitheTransactions(nextState, compYm)
+          };
+        }
+      }
+      return nextState;
     });
     showToast(
-      itemData.type === 'class'
+      itemData.type === 'uber'
+        ? itemData.uberEntryMode === 'fuel_only'
+          ? 'Abastecimento registrado para abater nas corridas! ⛽'
+          : 'Giro de Uber registrado com sucesso! 🚗💨'
+        : itemData.type === 'class'
         ? 'Aula particular registrada na semana! 🎓'
         : 'Venda / ganho extra registrado com sucesso! 💰'
     );
@@ -1076,6 +1099,73 @@ export default function App() {
       return { ...prev, savedStudents: nextStudents };
     });
     showToast(`Aluno "${name}" salvo para lançamentos rápidos! 🎓`);
+  };
+
+  const handleTransferUberMaintenanceToGoal = (ym, reserveAmount) => {
+    const cleanAmt = Number(Number(reserveAmount || 0).toFixed(2));
+    if (cleanAmt <= 0) return;
+    const targetYm = ym || state.selectedMonth;
+
+    setState((prev) => {
+      const nowIso = new Date().toISOString();
+      const existingGoal = (prev.goals || []).find((g) => {
+        const t = (g.title || '').toLowerCase();
+        return t.includes('manutenção') || t.includes('manutencao') || t.includes('uber') || t.includes('revisão');
+      });
+
+      let nextGoals;
+      if (existingGoal) {
+        nextGoals = (prev.goals || []).map((g) =>
+          g.id === existingGoal.id
+            ? {
+                ...g,
+                currentAmount: Number((Number(g.currentAmount || 0) + cleanAmt).toFixed(2)),
+                updatedAt: nowIso
+              }
+            : g
+        );
+      } else {
+        nextGoals = [
+          ...(prev.goals || []),
+          {
+            id: `goal-uber-maint-${Date.now()}`,
+            title: '🚗 Manutenção & Revisão (Uber)',
+            category: 'Veículo & Manutenção',
+            targetAmount: 2500,
+            currentAmount: cleanAmt,
+            deadline: `${targetYm.slice(0, 4)}-12-31`,
+            updatedAt: nowIso
+          }
+        ];
+      }
+
+      const nextExtraIncomes = (prev.extraIncomes || []).map((item) => {
+        if (
+          item.type === 'uber' &&
+          item.date &&
+          item.date.startsWith(targetYm) &&
+          Number(item.maintenanceReserveAmount || 0) > 0 &&
+          !item.maintenanceTransferredToGoal
+        ) {
+          return {
+            ...item,
+            maintenanceTransferredToGoal: true,
+            updatedAt: nowIso
+          };
+        }
+        return item;
+      });
+
+      return {
+        ...prev,
+        goals: nextGoals,
+        extraIncomes: nextExtraIncomes
+      };
+    });
+
+    showToast(
+      `Reserva de ${formatCurrency(cleanAmt)} guardada na Caixinha de Manutenção do Carro! 🚗🔧`
+    );
   };
 
   const handleCarryFuelToNextMonth = (ym, weekLabel, carryAmount) => {
@@ -2081,7 +2171,7 @@ export default function App() {
 
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: 'fa-chart-line' },
-    { id: 'extra-income', label: 'Renda Extra & Aulas', icon: 'fa-chalkboard-user' },
+    { id: 'extra-income', label: 'Renda Extra, Uber & Aulas', icon: 'fa-sack-dollar' },
     { id: 'commitments', label: 'Parcelados & Fixas', icon: 'fa-file-invoice-dollar' },
     { id: 'transactions', label: 'Lançamentos & Mês', icon: 'fa-calendar-check' },
     { id: 'cards', label: 'Cartões & Faturas', icon: 'fa-credit-card' },
@@ -2261,6 +2351,7 @@ export default function App() {
               onSplitWeeklyExtraFuel={handleSplitWeeklyExtraFuel}
               onSaveStudentProfile={handleSaveStudentProfile}
               onCarryFuelToNextMonth={handleCarryFuelToNextMonth}
+              onTransferUberMaintenanceToGoal={handleTransferUberMaintenanceToGoal}
             />
           )}
 
@@ -2376,7 +2467,7 @@ export default function App() {
                 setFabOpen(false);
               }}
             >
-              <i className="fa-solid fa-chalkboard-user"></i> Registrar Aula / Venda
+              <i className="fa-solid fa-car-side"></i> Registrar Uber / Aula / Extra
             </button>
             <button
               onClick={() => {
