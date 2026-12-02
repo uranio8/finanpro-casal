@@ -58,6 +58,22 @@ export default function App() {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [deferredPwaPrompt, setDeferredPwaPrompt] = useState(null);
+  const [isPwaGuideModalOpen, setIsPwaGuideModalOpen] = useState(false);
+
+  const pwaEnv = (() => {
+    if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+      return { isStandalone: false, isIOS: false, isInAppBrowser: false };
+    }
+    const ua = navigator.userAgent || '';
+    const isIOS =
+      /iphone|ipad|ipod/i.test(ua) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isInAppBrowser = /whatsapp|instagram|fban|fbav|wv/i.test(ua);
+    const isStandalone =
+      Boolean(window.navigator.standalone) ||
+      Boolean(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+    return { isStandalone, isIOS, isInAppBrowser };
+  })();
   const skipNextAutoPushRef = useRef(false);
   const hasMountedRef = useRef(false);
   const lastSyncedAtRef = useRef(supabaseConfig?.lastSyncAt || null);
@@ -107,15 +123,13 @@ export default function App() {
   }, []);
 
   const handleInstallPwa = async () => {
-    if (!deferredPwaPrompt) {
-      showToast(
-        'Para instalar no celular: abra o menu do navegador e toque em "Adicionar à Tela de Início"! 📲'
-      );
+    if (deferredPwaPrompt) {
+      deferredPwaPrompt.prompt();
+      await deferredPwaPrompt.userChoice;
+      setDeferredPwaPrompt(null);
       return;
     }
-    deferredPwaPrompt.prompt();
-    await deferredPwaPrompt.userChoice;
-    setDeferredPwaPrompt(null);
+    setIsPwaGuideModalOpen(true);
   };
 
   // Auto-pull from Supabase on startup when configured & autoSync is enabled
@@ -2491,6 +2505,18 @@ export default function App() {
                 </span>
               </button>
             )}
+            {!pwaEnv.isStandalone && (
+              <button
+                type="button"
+                className="btn btn-sm btn-soft"
+                style={{ gap: '6px' }}
+                title="Instalar o FinanPro! como aplicativo na tela inicial do celular"
+                onClick={handleInstallPwa}
+              >
+                <i className="fa-solid fa-mobile-screen-button text-emerald"></i>{' '}
+                <span>Instalar App</span>
+              </button>
+            )}
             <button
               className="btn btn-sm btn-outline"
               style={{ gap: '6px' }}
@@ -3601,6 +3627,213 @@ export default function App() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL VISUAL: PASSO A PASSO PARA INSTALAR NO IPHONE (SAFARI) & CELULAR */}
+      {isPwaGuideModalOpen && (
+        <div className="modal-backdrop" onClick={() => setIsPwaGuideModalOpen(false)}>
+          <div
+            className="modal-box"
+            style={{ maxWidth: '500px', width: '94%' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <h3>
+                <i className="fa-brands fa-apple"></i> Instalar FinanPro! no iPhone / Celular
+              </h3>
+              <button className="close-btn" onClick={() => setIsPwaGuideModalOpen(false)}>
+                <i className="fa-solid fa-xmark"></i>
+              </button>
+            </div>
+
+            <div className="modal-body">
+              {pwaEnv.isInAppBrowser && (
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: '12px',
+                    background: '#fef3c7',
+                    color: '#92400e',
+                    border: '1px solid #f59e0b',
+                    marginBottom: '14px',
+                    fontSize: '13px'
+                  }}
+                >
+                  <strong>⚠️ Você abriu por dentro do WhatsApp / Rede Social!</strong>
+                  <p style={{ margin: '4px 0 8px 0', fontSize: '12.5px' }}>
+                    O navegador interno bloqueia a instalação. Toque no ícone do{' '}
+                    <strong>Safari (bússola)</strong> no canto inferior direito ou copie o link abaixo
+                    e cole no <strong>Safari</strong>:
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => {
+                      if (navigator.clipboard && window.location?.href) {
+                        navigator.clipboard.writeText(window.location.href);
+                        showToast('Link copiado! Agora abra o Safari e cole no endereço.');
+                      }
+                    }}
+                  >
+                    <i className="fa-regular fa-copy"></i> Copiar Link p/ Abrir no Safari
+                  </button>
+                </div>
+              )}
+
+              <p style={{ fontSize: '13.5px', color: 'var(--text-secondary)', marginBottom: '14px' }}>
+                No <strong>iPhone (iOS)</strong>, a Apple faz a instalação direto pelo menu do{' '}
+                <strong>Safari</strong> em 3 toques rápidos:
+              </p>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '12px',
+                    padding: '12px',
+                    borderRadius: '12px',
+                    background: 'var(--bg-subtle)',
+                    border: '1px solid var(--border-color)'
+                  }}
+                >
+                  <div
+                    style={{
+                      width: '38px',
+                      height: '38px',
+                      borderRadius: '10px',
+                      background: 'var(--primary)',
+                      color: '#fff',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontWeight: 800,
+                      flexShrink: 0
+                    }}
+                  >
+                    1
+                  </div>
+                  <div style={{ fontSize: '13px' }}>
+                    Abra este site no <strong>Safari</strong> e toque no botão{' '}
+                    <strong>Compartilhar</strong>{' '}
+                    <span
+                      style={{
+                        display: 'inline-block',
+                        padding: '1px 7px',
+                        borderRadius: '6px',
+                        background: 'var(--bg-card)',
+                        border: '1px solid var(--border-color)',
+                        fontWeight: 700
+                      }}
+                    >
+                      <i className="fa-solid fa-arrow-up-from-bracket text-emerald"></i>
+                    </span>{' '}
+                    (quadradinho com seta para cima na barra do Safari).
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '12px',
+                    padding: '12px',
+                    borderRadius: '12px',
+                    background: 'var(--bg-subtle)',
+                    border: '1px solid var(--border-color)'
+                  }}
+                >
+                  <div
+                    style={{
+                      width: '38px',
+                      height: '38px',
+                      borderRadius: '10px',
+                      background: 'var(--primary)',
+                      color: '#fff',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontWeight: 800,
+                      flexShrink: 0
+                    }}
+                  >
+                    2
+                  </div>
+                  <div style={{ fontSize: '13px' }}>
+                    Role a lista de opções para cima e toque em{' '}
+                    <strong>
+                      <i className="fa-regular fa-square-plus text-emerald"></i> Adicionar à Tela de
+                      Início
+                    </strong>
+                    .
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '12px',
+                    padding: '12px',
+                    borderRadius: '12px',
+                    background: 'var(--bg-subtle)',
+                    border: '1px solid var(--border-color)'
+                  }}
+                >
+                  <div
+                    style={{
+                      width: '38px',
+                      height: '38px',
+                      borderRadius: '10px',
+                      background: 'var(--primary)',
+                      color: '#fff',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontWeight: 800,
+                      flexShrink: 0
+                    }}
+                  >
+                    3
+                  </div>
+                  <div style={{ fontSize: '13px' }}>
+                    Confirme tocando em <strong>Adicionar</strong> no canto superior direito. Pronto!
+                    O ícone verde do <strong>FinanPro!</strong> aparecerá junto com seus aplicativos!
+                  </div>
+                </div>
+              </div>
+
+              {!pwaEnv.isIOS && (
+                <p
+                  style={{
+                    marginTop: '12px',
+                    fontSize: '12px',
+                    color: 'var(--text-muted)',
+                    background: 'var(--bg-subtle)',
+                    padding: '8px 10px',
+                    borderRadius: '8px'
+                  }}
+                >
+                  <i className="fa-brands fa-android text-emerald"></i> <strong>No Android:</strong>{' '}
+                  toque nos 3 pontinhos <strong>⋮</strong> do Chrome e escolha{' '}
+                  <strong>&quot;Instalar aplicativo&quot;</strong> ou{' '}
+                  <strong>&quot;Adicionar à tela inicial&quot;</strong>.
+                </p>
+              )}
+
+              <div className="modal-footer" style={{ marginTop: '16px' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ width: '100%' }}
+                  onClick={() => setIsPwaGuideModalOpen(false)}
+                >
+                  Entendi! Vou adicionar agora
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

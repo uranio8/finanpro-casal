@@ -1,9 +1,19 @@
-const CACHE_NAME = 'finanpro-couple-pwa-v3';
+const CACHE_NAME = 'finanpro-couple-pwa-v4';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(['./', './index.html', './manifest.json', './icon.svg']))
+    caches.open(CACHE_NAME).then((cache) =>
+      cache.addAll([
+        './',
+        './index.html',
+        './manifest.json',
+        './apple-touch-icon.png',
+        './icon-192.png',
+        './icon-512.png',
+        './icon.svg'
+      ])
+    )
   );
 });
 
@@ -46,4 +56,3 @@ self.addEventListener('fetch', (event) => {
       )
   );
 });
-
