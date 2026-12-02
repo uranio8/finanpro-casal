@@ -756,19 +756,62 @@ export default function ExtraIncomeView({
     setEditingId(null);
   };
 
+  const getBatchFruitOptions = (item, splitObj = null) => {
+    if (Array.isArray(item?.fruitItems) && item.fruitItems.length > 0) {
+      if (Array.isArray(splitObj?.fruitBreakdown) && splitObj.fruitBreakdown.length > 0) {
+        return splitObj.fruitBreakdown.map((fr) => ({
+          id: fr.id,
+          name: fr.name,
+          unit: fr.unit || 'kg',
+          displayLabel: `${fr.name} (${
+            fr.boughtQty > 0 ? `restam ${fr.remainingQty} ${fr.unit}` : fr.unit || 'kg'
+          })`
+        }));
+      }
+      return item.fruitItems.map((fr) => ({
+        id: fr.id,
+        name: fr.name,
+        unit: fr.unit || 'kg',
+        displayLabel: `${fr.name} (${fr.unit || 'kg'})`
+      }));
+    }
+
+    // Fallback para lotes antigos criados antes da lista de frutas
+    const fallbackList = [];
+    if (item?.title && !item.title.startsWith('🛒 Lote Ceasa')) {
+      fallbackList.push({
+        id: '__legacy_main__',
+        name: item.title,
+        unit: 'kg',
+        displayLabel: `${item.title} (kg)`
+      });
+    }
+    CEASA_FRUIT_QUICK_PICKS.forEach((p, idx) => {
+      if (!fallbackList.some((f) => f.name.toLowerCase() === p.name.toLowerCase())) {
+        fallbackList.push({
+          id: `__pick_${idx}__`,
+          name: p.name,
+          unit: p.unit,
+          displayLabel: `${p.name} (${p.unit})`
+        });
+      }
+    });
+    return fallbackList;
+  };
+
   const handleOpenQuickBatchBar = (item, kind, preselectedFruit = null) => {
     const isFruits = item.type === 'fruits';
-    const firstFruit =
-      preselectedFruit ||
-      (isFruits && Array.isArray(item.fruitItems) && item.fruitItems.length > 0
-        ? item.fruitItems[0]
-        : null);
+    const fruitOptions = isFruits ? getBatchFruitOptions(item) : [];
+    const firstFruit = preselectedFruit || fruitOptions[0] || null;
+    const realFruitId =
+      firstFruit?.id && !String(firstFruit.id).startsWith('__') ? firstFruit.id : null;
 
     setQuickBatchAction({
       itemId: item.id,
       itemType: item.type,
       kind,
-      fruitId: kind === 'earning' && firstFruit ? firstFruit.id : null,
+      selectedOptionId: kind === 'earning' && firstFruit ? firstFruit.id : '',
+      fruitId: kind === 'earning' ? realFruitId : null,
       unit: kind === 'earning' && firstFruit ? firstFruit.unit || 'kg' : '',
       qtySold: '',
       date: getSmartDefaultDate(),
@@ -780,7 +823,7 @@ export default function ExtraIncomeView({
           : firstFruit
           ? firstFruit.name
           : isFruits
-          ? '🍓 Venda de Frutas'
+          ? '🍓 Morango'
           : `💰 Corridas ${item.appPlatform || 'Uber'}`,
       amount: ''
     });
@@ -1155,7 +1198,13 @@ export default function ExtraIncomeView({
         )}
 
         {/* BARRA RÁPIDA INLINE */}
-        {isActionOpen && (
+        {isActionOpen && (() => {
+          const fruitSelectOptions =
+            isFruits && quickBatchAction.kind === 'earning'
+              ? getBatchFruitOptions(batch, split)
+              : [];
+
+          return (
           <form
             onSubmit={handleSaveQuickBatchLog}
             style={{
@@ -1166,37 +1215,6 @@ export default function ExtraIncomeView({
               border: '1.5px solid var(--primary)'
             }}
           >
-            {/* SELETOR DE FRUTA QUANDO FOR LANÇAR VENDA EM LOTE MULTI-FRUTAS */}
-            {isFruits &&
-              quickBatchAction.kind === 'earning' &&
-              Array.isArray(batch.fruitItems) &&
-              batch.fruitItems.length > 0 && (
-                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '8px', alignItems: 'center' }}>
-                  <small style={{ fontWeight: 600, color: 'var(--text-muted)' }}>Qual fruta vendeu?</small>
-                  {batch.fruitItems.map((fr) => {
-                    const selected = quickBatchAction.fruitId === fr.id;
-                    return (
-                      <button
-                        key={fr.id}
-                        type="button"
-                        className={`btn btn-sm ${selected ? 'btn-primary' : 'btn-outline'}`}
-                        style={{ padding: '3px 10px', fontSize: '12px' }}
-                        onClick={() =>
-                          setQuickBatchAction((prev) => ({
-                            ...prev,
-                            fruitId: fr.id,
-                            unit: fr.unit || 'kg',
-                            label: fr.name
-                          }))
-                        }
-                      >
-                        {fr.name} ({fr.unit || 'kg'})
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
             {quickBatchAction.kind === 'expense' && (
               <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '8px' }}>
                 {presets.map((preset) => (
@@ -1249,18 +1267,50 @@ export default function ExtraIncomeView({
                   {quickBatchAction.kind === 'expense'
                     ? 'Qual foi o custo?'
                     : isFruits
-                    ? 'Fruta / Cliente'
+                    ? 'Selecionar Fruta *'
                     : 'Descrição (opcional)'}
                 </label>
-                <input
-                  id={`qlog-label-${batch.id}`}
-                  type="text"
-                  value={quickBatchAction.label}
-                  onChange={(e) =>
-                    setQuickBatchAction((prev) => ({ ...prev, label: e.target.value }))
-                  }
-                  style={{ padding: '6px 8px', fontSize: '12.5px' }}
-                />
+                {isFruits && quickBatchAction.kind === 'earning' ? (
+                  <select
+                    id={`qlog-label-${batch.id}`}
+                    value={
+                      quickBatchAction.selectedOptionId ||
+                      quickBatchAction.fruitId ||
+                      fruitSelectOptions[0]?.id ||
+                      ''
+                    }
+                    onChange={(e) => {
+                      const chosen = fruitSelectOptions.find((o) => o.id === e.target.value);
+                      if (chosen) {
+                        const realId = !String(chosen.id).startsWith('__') ? chosen.id : null;
+                        setQuickBatchAction((prev) => ({
+                          ...prev,
+                          selectedOptionId: chosen.id,
+                          fruitId: realId,
+                          unit: chosen.unit || 'kg',
+                          label: chosen.name
+                        }));
+                      }
+                    }}
+                    style={{ padding: '6px 8px', fontSize: '12.5px' }}
+                  >
+                    {fruitSelectOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.displayLabel}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    id={`qlog-label-${batch.id}`}
+                    type="text"
+                    value={quickBatchAction.label}
+                    onChange={(e) =>
+                      setQuickBatchAction((prev) => ({ ...prev, label: e.target.value }))
+                    }
+                    style={{ padding: '6px 8px', fontSize: '12.5px' }}
+                  />
+                )}
               </div>
 
               {isFruits && quickBatchAction.kind === 'earning' && (
@@ -1313,7 +1363,8 @@ export default function ExtraIncomeView({
               </div>
             </div>
           </form>
-        )}
+          );
+        })()}
 
         {/* HISTÓRICO DE PÍLULAS DO LOTE / TANQUE (COMPACTADO SE > 5 ITENS) */}
         {logs.length > 0 && (() => {
