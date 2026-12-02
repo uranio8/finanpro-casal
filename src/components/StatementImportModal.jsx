@@ -51,6 +51,7 @@ export default function StatementImportModal({
       type: it.type,
       category: it.category,
       amount: it.amount,
+      purchaseDate: it.purchaseDate || it.dueDate,
       dueDate: it.dueDate,
       paidDate: status === 'paid' ? it.dueDate : '',
       status,

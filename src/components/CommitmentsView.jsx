@@ -8,6 +8,7 @@ import {
   getMonthlyExtraNetSummary,
   addMonthsToDate,
   buildSafeDueDate,
+  computeCardInvoiceDueDate,
   getCategories
 } from '../utils/formatters';
 import CurrencyInput from './CurrencyInput';
@@ -86,6 +87,13 @@ export default function CommitmentsView({
   }, [isModalOpen, externalModalOpen, selectedDetailsId, editingComm, simulatorOpen]);
 
   // Form State for New Commitment
+  const defaultPurchaseDateStr = (() => {
+    const now = new Date();
+    const todayYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const todayStr = `${todayYm}-${String(now.getDate()).padStart(2, '0')}`;
+    return state.selectedMonth === todayYm ? todayStr : `${state.selectedMonth}-05`;
+  })();
+
   const [form, setForm] = useState({
     title: '',
     category: 'eletro',
@@ -94,6 +102,7 @@ export default function CommitmentsView({
     hasDownPayment: false,
     downPayment: '',
     installmentsCount: 6,
+    purchaseDate: defaultPurchaseDateStr,
     startDate: buildSafeDueDate(state.selectedMonth, defaultCard.dueDay || 15),
     paymentMethod: 'Cartão de Crédito',
     cardId: defaultCard.id,
@@ -107,8 +116,14 @@ export default function CommitmentsView({
     setForm((prev) => {
       if (prev.title.trim() || prev.totalAmount) return prev;
       const chosenCard = cards.find((c) => c.id === prev.cardId) || defaultCard;
+      const now = new Date();
+      const todayYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      const todayStr = `${todayYm}-${String(now.getDate()).padStart(2, '0')}`;
+      const nextPDate =
+        state.selectedMonth === todayYm ? todayStr : `${state.selectedMonth}-05`;
       return {
         ...prev,
+        purchaseDate: nextPDate,
         startDate: buildSafeDueDate(state.selectedMonth, chosenCard?.dueDay || 15)
       };
     });
@@ -314,6 +329,7 @@ export default function CommitmentsView({
 
     onAddCommitment({
       ...form,
+      purchaseDate: form.purchaseDate || form.startDate,
       isIndefinite: Boolean(installmentPreview.isIndefinite),
       monthlyAmount: isRecurring ? total : installmentPreview.list[0]?.amount || total,
       totalAmount: installmentPreview.totalCalculated || total,
@@ -331,6 +347,7 @@ export default function CommitmentsView({
       hasDownPayment: false,
       downPayment: '',
       installmentsCount: 6,
+      purchaseDate: defaultPurchaseDateStr,
       startDate: buildSafeDueDate(state.selectedMonth, defaultCard.dueDay || 15),
       paymentMethod: 'Cartão de Crédito',
       cardId: defaultCard.id,
@@ -520,6 +537,11 @@ export default function CommitmentsView({
       installmentsCount: comm.isIndefinite
         ? 'indefinite'
         : comm.totalInstallmentsCount || comm.installmentsCount || 1,
+      purchaseDate:
+        comm.purchaseDate ||
+        comm.linked?.[0]?.purchaseDate ||
+        comm.startDate ||
+        defaultPurchaseDateStr,
       firstPendingDate,
       category: comm.category || 'eletro',
       owner: comm.owner || 'joint',
@@ -1088,7 +1110,7 @@ export default function CommitmentsView({
                 )}
               </div>
 
-              <div className="form-grid-2">
+              <div className="form-grid-3">
                 <div className="form-group">
                   <div className="flex-between" style={{ marginBottom: '4px' }}>
                     <label htmlFor="comm-total" style={{ margin: 0 }}>
@@ -1134,8 +1156,30 @@ export default function CommitmentsView({
                 </div>
 
                 <div className="form-group">
+                  <label htmlFor="comm-purchase-date">
+                    Data da Compra / Contratação *
+                  </label>
+                  <input
+                    id="comm-purchase-date"
+                    type="date"
+                    required
+                    value={form.purchaseDate || form.startDate}
+                    onChange={(e) => {
+                      const nextPDate = e.target.value;
+                      if (form.paymentMethod === 'Cartão de Crédito') {
+                        const chosen = cards.find((c) => c.id === form.cardId) || defaultCard;
+                        const calc = computeCardInvoiceDueDate(nextPDate, chosen);
+                        setForm({ ...form, purchaseDate: nextPDate, startDate: calc.dueDate });
+                      } else {
+                        setForm({ ...form, purchaseDate: nextPDate });
+                      }
+                    }}
+                  />
+                </div>
+
+                <div className="form-group">
                   <label htmlFor="comm-start">
-                    Data do 1º Vencimento (ajustado ao vencimento do cartão) *
+                    Data do 1º Vencimento *
                   </label>
                   <input
                     id="comm-start"
@@ -1625,12 +1669,12 @@ export default function CommitmentsView({
                 )}
               </div>
 
-              <div className="form-grid-2">
+              <div className="form-grid-3">
                 <div className="form-group">
                   <label htmlFor="edit-comm-pending-val">
                     {editingComm.installmentsCount === 'indefinite'
                       ? 'Valor Mensal Recorrente (R$) *'
-                      : 'Valor Mensal das Parcelas Pendentes (R$) *'}
+                      : 'Valor Mensal Pendente (R$) *'}
                   </label>
                   <CurrencyInput
                     id="edit-comm-pending-val"
@@ -1645,8 +1689,26 @@ export default function CommitmentsView({
                 </div>
 
                 <div className="form-group">
+                  <label htmlFor="edit-comm-purchase">
+                    Data da Compra / Contrato *
+                  </label>
+                  <input
+                    id="edit-comm-purchase"
+                    type="date"
+                    required
+                    value={editingComm.purchaseDate || editingComm.firstPendingDate || `${state.selectedMonth}-05`}
+                    onChange={(e) =>
+                      setEditingComm({
+                        ...editingComm,
+                        purchaseDate: e.target.value
+                      })
+                    }
+                  />
+                </div>
+
+                <div className="form-group">
                   <label htmlFor="edit-comm-start">
-                    1º Vencimento Pendente (Mês e Dia) *
+                    1º Vencimento Pendente *
                   </label>
                   <input
                     id="edit-comm-start"

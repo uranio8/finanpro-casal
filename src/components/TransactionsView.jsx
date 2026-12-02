@@ -23,6 +23,8 @@ export default function TransactionsView({
   const [calendarCollapsed, setCalendarCollapsed] = useState(false);
   const [activeTab, setActiveTab] = useState('all'); // 'all' | 'pending' | 'paid' | 'income'
   const [selectedDay, setSelectedDay] = useState(null); // e.g., '2026-11-15'
+  const [sortField, setSortField] = useState('dueDate'); // 'dueDate' | 'purchaseDate'
+  const [sortAsc, setSortAsc] = useState(true);
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [cardFilter, setCardFilter] = useState('all');
@@ -108,7 +110,7 @@ export default function TransactionsView({
   }, [selectedMonth, monthTransactions, cards]);
 
   const filteredTransactions = useMemo(() => {
-    return monthTransactions.filter((t) => {
+    const filtered = monthTransactions.filter((t) => {
       if (selectedDay && t.dueDate !== selectedDay) return false;
       if (activeTab === 'pending' && (t.type !== 'expense' || t.status !== 'pending')) return false;
       if (activeTab === 'paid' && (t.type !== 'expense' || t.status !== 'paid')) return false;
@@ -116,10 +118,44 @@ export default function TransactionsView({
       if (categoryFilter !== 'all' && t.category !== categoryFilter) return false;
       if (cardFilter === 'pix' && t.paymentMethod !== 'PIX') return false;
       if (cardFilter !== 'all' && cardFilter !== 'pix' && t.cardId !== cardFilter) return false;
-      if (search && !t.title.toLowerCase().includes(search.toLowerCase())) return false;
+      if (search) {
+        const q = search.toLowerCase();
+        const pDateBR = formatDateBR(t.purchaseDate || t.dueDate);
+        const dDateBR = formatDateBR(t.dueDate);
+        if (
+          !t.title.toLowerCase().includes(q) &&
+          !pDateBR.includes(q) &&
+          !dDateBR.includes(q)
+        ) {
+          return false;
+        }
+      }
       return true;
     });
-  }, [monthTransactions, selectedDay, activeTab, categoryFilter, cardFilter, search]);
+
+    return [...filtered].sort((a, b) => {
+      const valA =
+        sortField === 'purchaseDate'
+          ? a.purchaseDate || a.dueDate || ''
+          : a.dueDate || '';
+      const valB =
+        sortField === 'purchaseDate'
+          ? b.purchaseDate || b.dueDate || ''
+          : b.dueDate || '';
+      const cmp = valA.localeCompare(valB);
+      if (cmp !== 0) return sortAsc ? cmp : -cmp;
+      return (a.title || '').localeCompare(b.title || '');
+    });
+  }, [monthTransactions, selectedDay, activeTab, categoryFilter, cardFilter, search, sortField, sortAsc]);
+
+  const handleToggleSort = (field) => {
+    if (sortField === field) {
+      setSortAsc((prev) => !prev);
+    } else {
+      setSortField(field);
+      setSortAsc(true);
+    }
+  };
 
   const openConfirmPayModal = (tx) => {
     setPayModalTx(tx);
@@ -369,7 +405,50 @@ export default function TransactionsView({
           <table className="data-table">
             <thead>
               <tr>
-                <th className="text-center">Vencimento</th>
+                <th
+                  className="text-center"
+                  style={{ cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }}
+                  title="Clique para ordenar pelo dia em que o gasto foi feito"
+                  onClick={() => handleToggleSort('purchaseDate')}
+                >
+                  Data do Gasto{' '}
+                  <i
+                    className={`fa-solid ${
+                      sortField === 'purchaseDate'
+                        ? sortAsc
+                          ? 'fa-sort-up'
+                          : 'fa-sort-down'
+                        : 'fa-sort'
+                    }`}
+                    style={{
+                      fontSize: '11px',
+                      opacity: sortField === 'purchaseDate' ? 1 : 0.4,
+                      color: sortField === 'purchaseDate' ? 'var(--primary)' : 'inherit'
+                    }}
+                  ></i>
+                </th>
+                <th
+                  className="text-center"
+                  style={{ cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }}
+                  title="Clique para ordenar pela data de vencimento"
+                  onClick={() => handleToggleSort('dueDate')}
+                >
+                  Vencimento{' '}
+                  <i
+                    className={`fa-solid ${
+                      sortField === 'dueDate'
+                        ? sortAsc
+                          ? 'fa-sort-up'
+                          : 'fa-sort-down'
+                        : 'fa-sort'
+                    }`}
+                    style={{
+                      fontSize: '11px',
+                      opacity: sortField === 'dueDate' ? 1 : 0.4,
+                      color: sortField === 'dueDate' ? 'var(--primary)' : 'inherit'
+                    }}
+                  ></i>
+                </th>
                 <th>Descrição</th>
                 <th>Categoria</th>
                 <th className="text-center">Divisão</th>
@@ -384,11 +463,26 @@ export default function TransactionsView({
                 const allCats = [...CATEGORIES, ...INCOME_CATEGORIES];
                 const cat = allCats.find((c) => c.id === tx.category) || CATEGORIES[8];
                 const cardObj = cards.find((c) => c.id === tx.cardId) || null;
+                const effectivePurchaseDate = tx.purchaseDate || tx.dueDate;
+                const isDifferentFromDue =
+                  tx.purchaseDate && tx.dueDate && tx.purchaseDate !== tx.dueDate;
 
                 return (
                   <tr key={tx.id}>
-                    <td className="text-center">
-                      <strong className="font-mono-val">{formatDateBR(tx.dueDate)}</strong>
+                    <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+                      <strong
+                        className="font-mono-val"
+                        style={{
+                          color: isDifferentFromDue ? 'var(--primary)' : 'var(--text-main)'
+                        }}
+                      >
+                        {formatDateBR(effectivePurchaseDate)}
+                      </strong>
+                    </td>
+                    <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+                      <span className="font-mono-val" style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>
+                        {formatDateBR(tx.dueDate)}
+                      </span>
                     </td>
                     <td>
                       <div className="cell-title-with-icon">
@@ -531,7 +625,7 @@ export default function TransactionsView({
               })}
               {filteredTransactions.length === 0 && (
                 <tr>
-                  <td colSpan="8" className="empty-table-cell">
+                  <td colSpan="9" className="empty-table-cell">
                     Nenhum lançamento encontrado para os filtros atuais.
                   </td>
                 </tr>

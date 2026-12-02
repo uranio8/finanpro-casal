@@ -480,7 +480,7 @@ export default function CardsView({
                   <table className="data-table">
                     <thead>
                       <tr>
-                        <th className="text-center">Data</th>
+                        <th className="text-center">Data da Compra</th>
                         <th>Descrição</th>
                         <th className="text-center">Parcela</th>
                         <th className="text-center">Divisão</th>
@@ -490,9 +490,17 @@ export default function CardsView({
                       </tr>
                     </thead>
                     <tbody>
-                      {selectedCardInvoice.monthInvoiceTxs.map((t) => (
+                      {[...selectedCardInvoice.monthInvoiceTxs]
+                        .sort((a, b) =>
+                          (a.purchaseDate || a.dueDate || '').localeCompare(
+                            b.purchaseDate || b.dueDate || ''
+                          )
+                        )
+                        .map((t) => (
                         <tr key={t.id}>
-                          <td className="text-center font-mono-val">{formatDateBR(t.dueDate)}</td>
+                          <td className="text-center font-mono-val">
+                            <strong>{formatDateBR(t.purchaseDate || t.dueDate)}</strong>
+                          </td>
                           <td>
                             <strong>{t.title}</strong>
                           </td>

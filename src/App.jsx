@@ -366,7 +366,11 @@ export default function App() {
       { id: 'card-inter', dueDay: 15, owner: 'partner1' };
 
     const isExpense = type === 'expense';
-    const defaultPurchaseDate = `${state.selectedMonth}-05`;
+    const now = new Date();
+    const todayYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const todayStr = `${todayYm}-${String(now.getDate()).padStart(2, '0')}`;
+    const defaultPurchaseDate =
+      state.selectedMonth === todayYm ? todayStr : `${state.selectedMonth}-05`;
     const cardCalc = computeCardInvoiceDueDate(defaultPurchaseDate, chosenCard);
 
     setTxForm({
@@ -375,7 +379,7 @@ export default function App() {
       category: type === 'income' ? 'extra' : 'mercado',
       amount: '',
       purchaseDate: defaultPurchaseDate,
-      dueDate: isExpense ? cardCalc.dueDate : `${state.selectedMonth}-05`,
+      dueDate: isExpense ? cardCalc.dueDate : defaultPurchaseDate,
       status: type === 'income' ? 'paid' : 'pending',
       owner: type === 'income' ? 'partner1' : 'joint',
       paidBy: chosenCard.owner === 'partner2' ? 'partner2' : 'partner1',
@@ -466,6 +470,7 @@ export default function App() {
               type: txForm.type,
               category: txForm.category,
               amount: amountNum,
+              purchaseDate: txForm.purchaseDate || txForm.dueDate,
               dueDate: txForm.dueDate,
               status: txForm.status,
               paidDate: txForm.status === 'paid' ? t.paidDate || txForm.dueDate : '',
@@ -491,6 +496,7 @@ export default function App() {
               paidBy: txForm.paidBy,
               paymentMethod: txForm.paymentMethod,
               cardId: effectiveCardId,
+              purchaseDate: txForm.purchaseDate || t.purchaseDate || t.dueDate,
               dueDate: nextDueDate
             };
           }
@@ -716,6 +722,7 @@ export default function App() {
     const newTx = {
       id: `tx-${Date.now()}`,
       ...cleanForm,
+      purchaseDate: txForm.purchaseDate || txForm.dueDate,
       cardId: effectiveCardId,
       amount: amountNum,
       alreadyFundedInCdi: Boolean(txForm.alreadyFundedInCdi),
@@ -1340,6 +1347,7 @@ export default function App() {
       type: 'expense',
       category: commRecord.category,
       amount: inst.amount,
+      purchaseDate: commRecord.purchaseDate || commRecord.startDate || inst.dueDate,
       dueDate: inst.dueDate,
       paidDate: inst.number === 0 ? inst.dueDate : '',
       status: inst.number === 0 ? 'paid' : 'pending',
@@ -1414,7 +1422,8 @@ export default function App() {
           ...t,
           title: t.installmentNumber === 0 ? `${updates.title} (Entrada)` : updates.title,
           category: updates.category,
-          owner: updates.owner
+          owner: updates.owner,
+          purchaseDate: updates.purchaseDate || t.purchaseDate || existingComm?.purchaseDate || t.dueDate
         }));
 
       const paidRegularCount = preservedTxs.filter((t) => t.installmentNumber > 0).length;
@@ -1467,6 +1476,12 @@ export default function App() {
           type: 'expense',
           category: updates.category,
           amount: monthlyVal,
+          purchaseDate:
+            updates.purchaseDate ||
+            prevPending?.purchaseDate ||
+            existingComm?.purchaseDate ||
+            existingComm?.startDate ||
+            dueDate,
           dueDate,
           paidDate: '',
           status: 'pending',
@@ -1516,6 +1531,7 @@ export default function App() {
               paymentMethod: updates.paymentMethod,
               cardId: effectiveCardId,
               notes: updates.notes ?? c.notes,
+              purchaseDate: updates.purchaseDate || c.purchaseDate || c.startDate,
               totalAmount: isIndefinite ? monthlyVal : newTotalAmount,
               endDate: newEndDate
             }
@@ -2965,9 +2981,29 @@ export default function App() {
                       </div>
                     </div>
                   ) : (
-                    <div className="form-grid-2" style={{ marginBottom: '10px' }}>
+                    <div className="form-grid-3" style={{ marginBottom: '10px' }}>
                       <div className="form-group" style={{ marginBottom: 0 }}>
-                        <label htmlFor="tx-date">Data do Pagamento / Vencimento *</label>
+                        <label htmlFor="tx-purchase-date-direct">Data do Gasto / Compra *</label>
+                        <input
+                          id="tx-purchase-date-direct"
+                          type="date"
+                          required
+                          value={txForm.purchaseDate || txForm.dueDate}
+                          onChange={(e) => {
+                            const nextPurchase = e.target.value;
+                            setTxForm((prev) => ({
+                              ...prev,
+                              purchaseDate: nextPurchase,
+                              dueDate:
+                                !prev.dueDate || prev.dueDate === prev.purchaseDate
+                                  ? nextPurchase
+                                  : prev.dueDate
+                            }));
+                          }}
+                        />
+                      </div>
+                      <div className="form-group" style={{ marginBottom: 0 }}>
+                        <label htmlFor="tx-date">Vencimento / Pagamento *</label>
                         <input
                           id="tx-date"
                           type="date"
