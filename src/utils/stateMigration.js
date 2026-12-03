@@ -14,7 +14,10 @@ export function sanitizeAndRepairCommitmentsState(state) {
   let transactions = Array.isArray(state.transactions) ? [...state.transactions] : [];
   const deletedIds = { ...(state.deletedIds || {}) };
   const nowIso = new Date().toISOString();
+  const nowDate = new Date();
+  const realCurrentYm = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}`;
   const activeYm = state.selectedMonth || '2026-11';
+  const keepThroughYm = activeYm >= realCurrentYm ? activeYm : realCurrentYm;
   let didRepair = false;
 
   const repairedCommitments = commitments.map((c) => {
@@ -81,10 +84,21 @@ export function sanitizeAndRepairCommitmentsState(state) {
     );
 
     if (isIndefinite) {
-      // Para conta fixa contínua (♾️ Fixa Mensal), mantém apenas meses já pagos ou até o mês ativo (ou o 1º lançamento se futuro)
+      // Para conta fixa contínua (♾️ Fixa Mensal), preserva meses pagos, editados manualmente, com Reserva CDI ou até o mês vigente/ativo
+      const baseRefAmt = Number(c.monthlyAmount || minAmount || 0);
       const filteredIndef = keptRegular.filter((t) => {
         const ym = (t.dueDate || '').slice(0, 7);
-        return t.status === 'paid' || ym <= activeYm;
+        const hasCustomAmt =
+          baseRefAmt > 0 &&
+          !hasExponentialGrowth &&
+          Math.abs(Number(t.amount || 0) - baseRefAmt) > 0.009;
+        return (
+          t.status === 'paid' ||
+          Boolean(t.alreadyFundedInCdi) ||
+          Boolean(t.isCustomEdited) ||
+          hasCustomAmt ||
+          ym <= keepThroughYm
+        );
       });
       keptRegular =
         filteredIndef.length > 0 ? filteredIndef : keptRegular.slice(0, 1);

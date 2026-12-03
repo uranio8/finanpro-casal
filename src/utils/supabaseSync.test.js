@@ -39,5 +39,39 @@ describe('mergeCloudAndLocalState', () => {
     const merged = mergeCloudAndLocalState(localState, remoteState);
     expect(merged.transactions).toHaveLength(0);
   });
+
+  it('preserves each device local selectedMonth and ownerFilter while merging transactions and updated couple settings', () => {
+    const wesleyPhone = {
+      selectedMonth: '2027-01',
+      ownerFilter: 'partner1',
+      couple: { partner1Name: 'Wesley', splitMode: 'proportional', updatedAt: '2026-12-03T09:00:00Z' },
+      deletedIds: { 'tx-del-wesley': '2026-12-03T10:05:00Z' },
+      transactions: [
+        { id: 'tx-paid-wesley', title: 'Internet', status: 'paid', updatedAt: '2026-12-03T10:05:00Z' }
+      ]
+    };
+    const beatrizIphone = {
+      selectedMonth: '2026-12',
+      ownerFilter: 'partner2',
+      couple: { partner1Name: 'Wesley', splitMode: 'equal', updatedAt: '2026-12-03T10:06:00Z' },
+      deletedIds: {},
+      transactions: [
+        { id: 'tx-del-wesley', title: 'Item Antigo', status: 'pending', updatedAt: '2026-12-01T08:00:00Z' },
+        { id: 'tx-paid-wesley', title: 'Internet', status: 'pending', updatedAt: '2026-12-01T08:00:00Z' },
+        { id: 'tx-new-bia', title: 'Mercado Beatriz', status: 'paid', updatedAt: '2026-12-03T10:06:00Z' }
+      ]
+    };
+
+    const mergedOnWesley = mergeCloudAndLocalState(wesleyPhone, beatrizIphone);
+    // Tela do Wesley continua em Jan/2027 e no filtro dele
+    expect(mergedOnWesley.selectedMonth).toBe('2027-01');
+    expect(mergedOnWesley.ownerFilter).toBe('partner1');
+    // Item excluído não volta ("sem zumbi"), status pago mais recente vence, e compra nova da Beatriz entra
+    expect(mergedOnWesley.transactions.some((t) => t.id === 'tx-del-wesley')).toBe(false);
+    expect(mergedOnWesley.transactions.find((t) => t.id === 'tx-paid-wesley')?.status).toBe('paid');
+    expect(mergedOnWesley.transactions.some((t) => t.id === 'tx-new-bia')).toBe(true);
+    // Configuração mais recente da Beatriz vence
+    expect(mergedOnWesley.couple.splitMode).toBe('equal');
+  });
 });
 

@@ -132,6 +132,42 @@ export default function App() {
     setIsPwaGuideModalOpen(true);
   };
 
+  const applyRemoteCloudMerge = (remotePayload) => {
+    if (!remotePayload || typeof remotePayload !== 'object') return;
+    const mapCardId = (cid) => {
+      if (!cid) return '';
+      if (cid === 'card-2') return 'card-inter';
+      if (cid === 'card-1' || cid === 'card-3') return 'card-nubank';
+      return cid;
+    };
+    setState((prev) => {
+      const mergedRaw = mergeCloudAndLocalState(prev, remotePayload);
+      const repaired = sanitizeAndRepairCommitmentsState({
+        ...INITIAL_STATE,
+        ...mergedRaw,
+        version: mergedRaw.version || '2.0.0',
+        cards: Array.isArray(mergedRaw.cards) ? mergedRaw.cards : INITIAL_STATE.cards,
+        transactions: Array.isArray(mergedRaw.transactions)
+          ? mergedRaw.transactions.map((t) => ({ ...t, cardId: mapCardId(t.cardId) }))
+          : INITIAL_STATE.transactions,
+        commitments: Array.isArray(mergedRaw.commitments)
+          ? mergedRaw.commitments.map((c) => ({ ...c, cardId: mapCardId(c.cardId) }))
+          : INITIAL_STATE.commitments,
+        couple: {
+          ...INITIAL_STATE.couple,
+          ...(mergedRaw.couple || {})
+        }
+      });
+      return {
+        ...repaired,
+        transactions: syncMonthIncomeAndTitheTransactions(
+          repaired,
+          repaired.selectedMonth || prev.selectedMonth || '2026-11'
+        )
+      };
+    });
+  };
+
   // Auto-pull from Supabase on startup when configured & autoSync is enabled
   useEffect(() => {
     if (!isSupabaseConfigured(supabaseConfig) || !supabaseConfig.autoSync) return;
@@ -141,8 +177,9 @@ export default function App() {
       const res = await pullStateFromSupabase(supabaseConfig);
       if (cancelled) return;
       if (res.ok && res.payload) {
+        skipNextAutoPushRef.current = true;
         lastSyncedAtRef.current = res.updatedAt || new Date().toISOString();
-        handleImportBackup(res.payload, { silentToast: true });
+        applyRemoteCloudMerge(res.payload);
         setCloudSyncStatus('synced');
         setSupabaseConfig(getSupabaseConfig());
       } else if (res.ok && res.empty) {
@@ -184,7 +221,21 @@ export default function App() {
       setCloudSyncStatus('syncing');
       isPushPendingRef.current = true;
       const timer = setTimeout(async () => {
-        const res = await pushStateToSupabase(state, supabaseConfig);
+        let stateToPush = state;
+        const meta = await checkRemoteUpdatedAt(supabaseConfig);
+        const remoteMs = meta.ok && meta.updatedAt ? new Date(meta.updatedAt).getTime() : 0;
+        const localMs = lastSyncedAtRef.current ? new Date(lastSyncedAtRef.current).getTime() : 0;
+
+        if (remoteMs > localMs) {
+          const remoteRes = await pullStateFromSupabase(supabaseConfig);
+          if (remoteRes.ok && remoteRes.payload) {
+            stateToPush = mergeCloudAndLocalState(state, remoteRes.payload);
+            skipNextAutoPushRef.current = true;
+            applyRemoteCloudMerge(remoteRes.payload);
+          }
+        }
+
+        const res = await pushStateToSupabase(stateToPush, supabaseConfig);
         isPushPendingRef.current = false;
         if (res.ok) {
           hasPendingOfflineChangesRef.current = false;
@@ -226,7 +277,7 @@ export default function App() {
           if (res.ok && res.payload && !isPushPendingRef.current) {
             skipNextAutoPushRef.current = true;
             lastSyncedAtRef.current = res.updatedAt || meta.updatedAt;
-            handleImportBackup(res.payload, { silentToast: true });
+            applyRemoteCloudMerge(res.payload);
             setCloudSyncStatus('synced');
             setSupabaseConfig(getSupabaseConfig());
           }
@@ -345,10 +396,10 @@ export default function App() {
     if (res.ok && res.payload) {
       skipNextAutoPushRef.current = true;
       lastSyncedAtRef.current = res.updatedAt || new Date().toISOString();
-      handleImportBackup(res.payload, { silentToast: true });
+      applyRemoteCloudMerge(res.payload);
       setCloudSyncStatus('synced');
       setSupabaseConfig(getSupabaseConfig());
-      showToast('Dados atualizados a partir da nuvem! 📲☁️');
+      showToast('Dados sincronizados e mesclados a partir da nuvem! 📲☁️');
     } else if (res.ok && res.empty) {
       setCloudSyncStatus('idle');
       showToast('Nenhum dado encontrado para este Código do Casal ainda. Envie primeiro!');
@@ -359,8 +410,9 @@ export default function App() {
     return res;
   };
 
-  // Navegação de Mês na Sidebar garantindo sincronização de Salários, Primícias e Recorrentes Contínuas
+  // Navegação de Mês na Sidebar garantindo sincronização de Salários, Primícias e Recorrentes Contínuas sem disparar push desnecessário na nuvem
   const handleNavigateMonth = (delta) => {
+    skipNextAutoPushRef.current = true;
     setState((prev) => {
       const nextMonth = shiftYearMonth(prev.selectedMonth, delta);
       const nextState = {
@@ -473,6 +525,7 @@ export default function App() {
 
     if (txModal.editingId) {
       setState((prev) => {
+        const nowIso = new Date().toISOString();
         const originalTx = prev.transactions.find((t) => t.id === txModal.editingId);
         const commId = txModal.commitmentId;
         const shouldPropagate = Boolean(commId && txForm.propagateToPendingInstallments);
@@ -494,7 +547,9 @@ export default function App() {
               paymentMethod: txForm.paymentMethod,
               cardId: effectiveCardId,
               alreadyFundedInCdi: Boolean(txForm.alreadyFundedInCdi),
-              fundedMonth: txForm.alreadyFundedInCdi ? txForm.fundedMonth || '' : ''
+              fundedMonth: txForm.alreadyFundedInCdi ? txForm.fundedMonth || '' : '',
+              isCustomEdited: true,
+              updatedAt: nowIso
             };
           }
           if (shouldPropagate && t.commitmentId === commId && t.status === 'pending') {
@@ -507,12 +562,16 @@ export default function App() {
               ...t,
               title: t.installmentNumber === 0 ? `${txForm.title.trim()} (Entrada)` : txForm.title.trim(),
               category: txForm.category,
+              ...(prev.commitments.find((c) => c.id === commId)?.isIndefinite
+                ? { amount: amountNum }
+                : {}),
               owner: txForm.owner,
               paidBy: txForm.paidBy,
               paymentMethod: txForm.paymentMethod,
               cardId: effectiveCardId,
               purchaseDate: txForm.purchaseDate || t.purchaseDate || t.dueDate,
-              dueDate: nextDueDate
+              dueDate: nextDueDate,
+              updatedAt: nowIso
             };
           }
           return t;
@@ -542,9 +601,18 @@ export default function App() {
                     cardId: effectiveCardId
                   }
                   : {}),
-                monthlyAmount: c.isIndefinite ? amountNum : c.monthlyAmount || amountNum,
-                totalAmount: c.isIndefinite ? amountNum : newTotal,
-                endDate: c.isIndefinite ? null : newEnd || c.endDate
+                monthlyAmount: c.isIndefinite
+                  ? shouldPropagate
+                    ? amountNum
+                    : c.monthlyAmount || amountNum
+                  : c.monthlyAmount || amountNum,
+                totalAmount: c.isIndefinite
+                  ? shouldPropagate
+                    ? amountNum
+                    : c.totalAmount || c.monthlyAmount || amountNum
+                  : newTotal,
+                endDate: c.isIndefinite ? null : newEnd || c.endDate,
+                updatedAt: nowIso
               }
               : c
           );
@@ -742,7 +810,8 @@ export default function App() {
       amount: amountNum,
       alreadyFundedInCdi: Boolean(txForm.alreadyFundedInCdi),
       fundedMonth: txForm.alreadyFundedInCdi ? txForm.fundedMonth || '' : '',
-      paidDate: txForm.status === 'paid' ? txForm.dueDate : ''
+      paidDate: txForm.status === 'paid' ? txForm.dueDate : '',
+      updatedAt: new Date().toISOString()
     };
 
     setState((prev) => ({
@@ -835,6 +904,7 @@ export default function App() {
   };
 
   const handleQuickPayTransaction = (txId) => {
+    const nowIso = new Date().toISOString();
     setState((prev) => ({
       ...prev,
       transactions: prev.transactions.map((t) =>
@@ -842,7 +912,8 @@ export default function App() {
           ? {
             ...t,
             status: 'paid',
-            paidDate: t.dueDate || `${prev.selectedMonth}-10`
+            paidDate: t.dueDate || `${prev.selectedMonth}-10`,
+            updatedAt: nowIso
           }
           : t
       )
@@ -851,10 +922,11 @@ export default function App() {
   };
 
   const handleToggleTransactionStatus = (txId, updates) => {
+    const nowIso = new Date().toISOString();
     setState((prev) => ({
       ...prev,
       transactions: prev.transactions.map((t) =>
-        t.id === txId ? { ...t, ...updates } : t
+        t.id === txId ? { ...t, ...updates, updatedAt: nowIso } : t
       )
     }));
     showToast('Status do lançamento atualizado!');
@@ -874,8 +946,10 @@ export default function App() {
     }
 
     setState((prev) => {
+      const nowIso = new Date().toISOString();
       const targetTx = prev.transactions.find((t) => t.id === txId);
       const remainingTransactions = prev.transactions.filter((t) => t.id !== txId);
+      const nextDeletedIds = { ...(prev.deletedIds || {}), [txId]: nowIso };
 
       // If it belonged to a commitment, keep commitment and remaining transactions in sync
       if (targetTx && targetTx.commitmentId) {
@@ -886,8 +960,10 @@ export default function App() {
 
         if (brotherTxs.length === 0) {
           // If all installments were deleted, remove the commitment master record
+          nextDeletedIds[commId] = nowIso;
           return {
             ...prev,
+            deletedIds: nextDeletedIds,
             commitments: prev.commitments.filter((c) => c.id !== commId),
             transactions: remainingTransactions
           };
@@ -902,7 +978,8 @@ export default function App() {
           return {
             ...t,
             installmentNumber: newIdx,
-            totalInstallments: newTotalCount
+            totalInstallments: newTotalCount,
+            updatedAt: nowIso
           };
         });
 
@@ -916,7 +993,8 @@ export default function App() {
               ...c,
               totalAmount: newTotalAmount,
               installmentsCount: newTotalCount,
-              endDate: newEndDate
+              endDate: newEndDate,
+              updatedAt: nowIso
             }
             : c
         );
@@ -928,6 +1006,7 @@ export default function App() {
 
         return {
           ...prev,
+          deletedIds: nextDeletedIds,
           commitments: updatedCommitments,
           transactions: updatedTransactions
         };
@@ -935,6 +1014,7 @@ export default function App() {
 
       return {
         ...prev,
+        deletedIds: nextDeletedIds,
         transactions: remainingTransactions
       };
     });
@@ -944,15 +1024,18 @@ export default function App() {
   // Extra Income (Uber, Aulas Particulares & Vendas) Handlers — Sincronizados automaticamente com Primícias na Agenda
   const handleAddExtraIncome = (itemData, companionNextMonthItem = null) => {
     const baseTs = Date.now();
+    const nowIso = new Date().toISOString();
     const newItem = {
       id: `ext-${baseTs}`,
-      ...itemData
+      ...itemData,
+      updatedAt: nowIso
     };
     const itemsToAdd = [newItem];
     if (companionNextMonthItem) {
       itemsToAdd.push({
         id: `ext-${baseTs + 1}`,
-        ...companionNextMonthItem
+        ...companionNextMonthItem,
+        updatedAt: nowIso
       });
     }
 
@@ -992,12 +1075,13 @@ export default function App() {
   };
 
   const handleUpdateExtraIncome = (updatedItem) => {
+    const nowIso = new Date().toISOString();
     setState((prev) => {
       const oldItem = (prev.extraIncomes || []).find((i) => i.id === updatedItem.id);
       const oldYm = oldItem?.date ? oldItem.date.slice(0, 7) : prev.selectedMonth;
       const newYm = updatedItem.date ? updatedItem.date.slice(0, 7) : prev.selectedMonth;
       const nextExtraIncomes = (prev.extraIncomes || []).map((i) =>
-        i.id === updatedItem.id ? { ...i, ...updatedItem } : i
+        i.id === updatedItem.id ? { ...i, ...updatedItem, updatedAt: nowIso } : i
       );
       let nextState = {
         ...prev,
@@ -1048,11 +1132,13 @@ export default function App() {
 
   const handleDeleteExtraIncome = (itemId) => {
     setState((prev) => {
+      const nowIso = new Date().toISOString();
       const targetItem = (prev.extraIncomes || []).find((i) => i.id === itemId);
       const targetYm = targetItem?.date ? targetItem.date.slice(0, 7) : prev.selectedMonth;
       const nextExtraIncomes = (prev.extraIncomes || []).filter((i) => i.id !== itemId);
       const nextState = {
         ...prev,
+        deletedIds: { ...(prev.deletedIds || {}), [itemId]: nowIso },
         extraIncomes: nextExtraIncomes
       };
       return {
@@ -1522,11 +1608,13 @@ export default function App() {
 
   const handleAddCommitment = (newCommData) => {
     const commId = `comm-${Date.now()}`;
+    const nowIso = new Date().toISOString();
     const { generatedInstallments, ...commRecord } = newCommData;
 
     const newCommitment = {
       id: commId,
-      ...commRecord
+      ...commRecord,
+      updatedAt: nowIso
     };
 
     const newTransactions = (generatedInstallments || []).map((inst) => ({
@@ -1556,7 +1644,8 @@ export default function App() {
             ? commRecord.cardId
             : '',
       installmentNumber: inst.number,
-      totalInstallments: commRecord.installmentsCount
+      totalInstallments: commRecord.installmentsCount,
+      updatedAt: nowIso
     }));
 
     setState((prev) => ({
@@ -1581,11 +1670,21 @@ export default function App() {
       return;
     }
 
-    setState((prev) => ({
-      ...prev,
-      commitments: prev.commitments.filter((c) => c.id !== commId),
-      transactions: prev.transactions.filter((t) => t.commitmentId !== commId)
-    }));
+    setState((prev) => {
+      const nowIso = new Date().toISOString();
+      const nextDeletedIds = { ...(prev.deletedIds || {}), [commId]: nowIso };
+      prev.transactions.forEach((t) => {
+        if (t.commitmentId === commId) {
+          nextDeletedIds[t.id] = nowIso;
+        }
+      });
+      return {
+        ...prev,
+        deletedIds: nextDeletedIds,
+        commitments: prev.commitments.filter((c) => c.id !== commId),
+        transactions: prev.transactions.filter((t) => t.commitmentId !== commId)
+      };
+    });
     showToast('Parcelamento e parcelas vinculadas excluídos.');
   };
 
@@ -1706,6 +1805,14 @@ export default function App() {
         : undefined;
       const dueDay = Number((baseFirstPendingDate || '').split('-')[2]) || targetCard?.dueDay || 15;
 
+      const nextDeletedIds = { ...(prev.deletedIds || {}) };
+      const keptTxIds = new Set(allCommTxs.map((t) => t.id));
+      commTransactions.forEach((t) => {
+        if (!keptTxIds.has(t.id)) {
+          nextDeletedIds[t.id] = nowIso;
+        }
+      });
+
       const updatedCommitments = prev.commitments.map((c) =>
         c.id === commId
           ? {
@@ -1725,13 +1832,15 @@ export default function App() {
               notes: updates.notes ?? c.notes,
               purchaseDate: updates.purchaseDate || c.purchaseDate || c.startDate,
               totalAmount: isIndefinite ? monthlyVal : newTotalAmount,
-              endDate: newEndDate
+              endDate: newEndDate,
+              updatedAt: nowIso
             }
           : c
       );
 
       const nextState = {
         ...prev,
+        deletedIds: nextDeletedIds,
         commitments: updatedCommitments,
         transactions: [...otherTransactions, ...allCommTxs]
       };
@@ -1916,6 +2025,7 @@ export default function App() {
 
   const handleDeleteCard = (cardId) => {
     setState((prev) => {
+      const nowIso = new Date().toISOString();
       const remainingCards = prev.cards.filter((c) => c.id !== cardId);
       const fallbackCard = remainingCards[0] || null;
 
@@ -1925,7 +2035,8 @@ export default function App() {
           return {
             ...t,
             cardId: fallbackCard ? fallbackCard.id : '',
-            paymentMethod: fallbackCard ? 'Cartão de Crédito' : 'Outros (Cartão Removido)'
+            paymentMethod: fallbackCard ? 'Cartão de Crédito' : 'Outros (Cartão Removido)',
+            updatedAt: nowIso
           };
         }
         return t;
@@ -1936,7 +2047,8 @@ export default function App() {
           return {
             ...c,
             cardId: fallbackCard ? fallbackCard.id : '',
-            paymentMethod: fallbackCard ? 'Cartão de Crédito' : 'Outros (Cartão Removido)'
+            paymentMethod: fallbackCard ? 'Cartão de Crédito' : 'Outros (Cartão Removido)',
+            updatedAt: nowIso
           };
         }
         return c;
@@ -1944,6 +2056,7 @@ export default function App() {
 
       return {
         ...prev,
+        deletedIds: { ...(prev.deletedIds || {}), [cardId]: nowIso },
         cards: remainingCards,
         transactions: updatedTransactions,
         commitments: updatedCommitments
@@ -1953,6 +2066,7 @@ export default function App() {
   };
 
   const handlePayFullCardInvoice = (cardId, yearMonth) => {
+    const nowIso = new Date().toISOString();
     setState((prev) => ({
       ...prev,
       transactions: prev.transactions.map((t) =>
@@ -1963,7 +2077,8 @@ export default function App() {
           ? {
             ...t,
             status: 'paid',
-            paidDate: t.dueDate || `${yearMonth}-15`
+            paidDate: t.dueDate || `${yearMonth}-15`,
+            updatedAt: nowIso
           }
           : t
       )
@@ -1974,7 +2089,8 @@ export default function App() {
   const handleAddGoal = (goalData) => {
     const newGoal = {
       id: `goal-${Date.now()}`,
-      ...goalData
+      ...goalData,
+      updatedAt: new Date().toISOString()
     };
     setState((prev) => ({
       ...prev,
@@ -2035,18 +2151,21 @@ export default function App() {
   };
 
   const handleDeleteGoal = (goalId) => {
+    const nowIso = new Date().toISOString();
     setState((prev) => ({
       ...prev,
+      deletedIds: { ...(prev.deletedIds || {}), [goalId]: nowIso },
       goals: prev.goals.filter((g) => g.id !== goalId)
     }));
     showToast('Meta removida.');
   };
 
   const handleUpdateGoal = (goalId, updatedGoalData) => {
+    const nowIso = new Date().toISOString();
     setState((prev) => ({
       ...prev,
       goals: prev.goals.map((g) =>
-        g.id === goalId ? { ...g, ...updatedGoalData } : g
+        g.id === goalId ? { ...g, ...updatedGoalData, updatedAt: nowIso } : g
       )
     }));
     showToast(`Meta "${updatedGoalData.title || 'Caixinha'}" atualizada com sucesso! ✨`);
@@ -2075,6 +2194,7 @@ export default function App() {
     const p2Sal = Number(monthIncomeForm.partner2Income) || 0;
     const don = Number(monthIncomeForm.donationAmount) || 0;
     const ym = state.selectedMonth;
+    const nowIso = new Date().toISOString();
 
     setState((prev) => {
       const updatedMonthlyIncomes = {
@@ -2082,7 +2202,8 @@ export default function App() {
         [ym]: {
           partner1Income: p1Sal,
           partner2Income: p2Sal,
-          donationAmount: don
+          donationAmount: don,
+          updatedAt: nowIso
         }
       };
 
@@ -2102,10 +2223,11 @@ export default function App() {
   };
 
   const handleToggleChecklist = (chkId) => {
+    const nowIso = new Date().toISOString();
     setState((prev) => ({
       ...prev,
       checklist: prev.checklist.map((c) =>
-        c.id === chkId ? { ...c, done: !c.done } : c
+        c.id === chkId ? { ...c, done: !c.done, updatedAt: nowIso } : c
       )
     }));
   };
@@ -2116,7 +2238,8 @@ export default function App() {
       group,
       title,
       deadlineLabel: 'Mensal',
-      done: false
+      done: false,
+      updatedAt: new Date().toISOString()
     };
     setState((prev) => ({
       ...prev,
@@ -2125,8 +2248,10 @@ export default function App() {
   };
 
   const handleDeleteChecklistItem = (chkId) => {
+    const nowIso = new Date().toISOString();
     setState((prev) => ({
       ...prev,
+      deletedIds: { ...(prev.deletedIds || {}), [chkId]: nowIso },
       checklist: prev.checklist.filter((c) => c.id !== chkId)
     }));
   };
@@ -2143,6 +2268,7 @@ export default function App() {
   const handleSettleMonthSplit = (yearMonth, settlementPayload) => {
     const ym = yearMonth || state.selectedMonth;
     const todayIso = new Date().toISOString().slice(0, 10);
+    const nowIso = new Date().toISOString();
 
     setState((prev) => {
       const updatedSettlements = {
@@ -2150,7 +2276,8 @@ export default function App() {
         [ym]: {
           settled: true,
           settledAt: todayIso,
-          ...settlementPayload
+          ...settlementPayload,
+          updatedAt: nowIso
         }
       };
 
@@ -2175,6 +2302,7 @@ export default function App() {
 
   const handleReopenMonthSplit = (yearMonth) => {
     const ym = yearMonth || state.selectedMonth;
+    const nowIso = new Date().toISOString();
     setState((prev) => {
       const nextSettlements = { ...(prev.monthlySettlements || {}) };
       delete nextSettlements[ym];
@@ -2183,13 +2311,14 @@ export default function App() {
       const updatedChecklist = (prev.checklist || []).map((item) => {
         const lower = (item.title || '').toLowerCase();
         if (lower.includes('acerto') || lower.includes('fechamento') || item.id === 'chk-6' || item.id === 'chk-8') {
-          return { ...item, done: false };
+          return { ...item, done: false, updatedAt: nowIso };
         }
         return item;
       });
 
       return {
         ...prev,
+        deletedIds: { ...(prev.deletedIds || {}), [`settlement:${ym}`]: nowIso },
         monthlySettlements: nextSettlements,
         checklist: updatedChecklist
       };
@@ -2198,6 +2327,7 @@ export default function App() {
   };
 
   const handleUpdateCoupleSettings = (updates) => {
+    const nowIso = new Date().toISOString();
     setState((prev) => {
       const ym = prev.selectedMonth;
       const hasIncomeOrDonationUpdate =
@@ -2219,7 +2349,8 @@ export default function App() {
                 : {}),
               ...(updates.donationAmount !== undefined
                 ? { donationAmount: Number(updates.donationAmount) }
-                : {})
+                : {}),
+              updatedAt: nowIso
             }
           }
           : prev.monthlyIncomes;
@@ -2228,7 +2359,8 @@ export default function App() {
         ...prev,
         couple: {
           ...prev.couple,
-          ...updates
+          ...updates,
+          updatedAt: nowIso
         },
         monthlyIncomes: updatedMonthlyIncomes
       };

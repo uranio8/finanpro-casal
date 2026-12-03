@@ -19,7 +19,8 @@ import {
   getMonthlyCdiReserveSummary,
   getCategories,
   isAutoSalaryTransaction,
-  isAutoTitheOrDonationTransaction
+  isAutoTitheOrDonationTransaction,
+  computeAnnualCashFlow
 } from '../utils/formatters';
 
 ChartJS.register(ArcElement, Tooltip, Legend, CategoryScale, LinearScale, BarElement);
@@ -263,74 +264,11 @@ export default function DashboardView({
     ]
   };
 
-  // Monthly Cash Flow
-  const monthlyCashFlow = useMemo(() => {
-    const months = [
-      'Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun',
-      'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'
-    ];
-    const values = months.map((label, idx) => {
-      const ym = `${cashFlowYear}-${String(idx + 1).padStart(2, '0')}`;
-      const allMonthExpenses = transactions.filter(
-        (t) => t.type === 'expense' && t.dueDate && t.dueDate.startsWith(ym)
-      );
-      const list = filteredTransactions.filter(
-        (t) => t.type === 'expense' && t.dueDate && t.dueDate.startsWith(ym)
-      );
-      const filteredList = list.filter((t) => {
-        if (cashFlowFilter === 'paid') return t.status === 'paid';
-        if (cashFlowFilter === 'pending') return t.status === 'pending';
-        return true;
-      });
-      let sum = filteredList.reduce((acc, t) => acc + Number(t.amount || 0), 0);
-
-      // Se o mês possui compromissos ativos mas ainda não foi visitado na Sidebar (sem tx-diz materializado),
-      // somar a primícia prevista do mês para manter consistência 100% estável no gráfico anual
-      const hasMaterializedAutoTithe = allMonthExpenses.some((t) =>
-        isAutoTitheOrDonationTransaction(t)
-      );
-      if (couple.titheEnabled && !hasMaterializedAutoTithe && allMonthExpenses.length > 0) {
-        const isPastOrCurrentRef = ym <= '2026-11';
-        const autoStatus = isPastOrCurrentRef ? 'paid' : 'pending';
-        if (cashFlowFilter === 'all' || cashFlowFilter === autoStatus) {
-          const eff = getEffectiveMonthIncome(state, ym);
-          const tithePct = Number(couple.tithePercent ?? 10);
-          const p1OffPct = Number(couple.partner1OfferingPercent ?? 5);
-          const p2OffPct = Number(couple.partner2OfferingPercent ?? 5);
-          const mExtraSummary = getMonthlyExtraNetSummary(state, ym);
-          const p1Ex = couple.includeExtraInTithe ? mExtraSummary.p1TitheableNet : 0;
-          const p2Ex = couple.includeExtraInTithe ? mExtraSummary.p2TitheableNet : 0;
-          const p1TitheVal = Number(
-            (((eff.partner1Income + p1Ex) * (tithePct + p1OffPct)) / 100).toFixed(2)
-          );
-          const p2TitheVal = Number(
-            (((eff.partner2Income + p2Ex) * (tithePct + p2OffPct)) / 100).toFixed(2)
-          );
-          if (ownerFilter === 'all' || ownerFilter === 'partner1') sum += p1TitheVal;
-          if (ownerFilter === 'all' || ownerFilter === 'partner2') sum += p2TitheVal;
-        }
-      }
-
-      return { label, ym, sum: Number(sum.toFixed(2)) };
-    });
-
-    const activeMonths = values.filter((v) => v.sum > 0);
-    const totalYearVolume = values.reduce((acc, v) => acc + v.sum, 0);
-    const avgActiveMonth = activeMonths.length > 0 ? totalYearVolume / activeMonths.length : 0;
-    const peakMonth = values.reduce(
-      (max, cur) => (cur.sum > max.sum ? cur : max),
-      { label: '-', sum: 0 }
-    );
-
-    return {
-      months,
-      values,
-      activeMonthsCount: activeMonths.length,
-      totalYearVolume,
-      avgActiveMonth,
-      peakMonth
-    };
-  }, [filteredTransactions, transactions, extraIncomes, couple, state, ownerFilter, cashFlowYear, cashFlowFilter]);
+  // Monthly Cash Flow (inclui projeção de Contas Fixas Contínuas nos meses futuros)
+  const monthlyCashFlow = useMemo(
+    () => computeAnnualCashFlow(state, cashFlowYear, cashFlowFilter),
+    [state, cashFlowYear, cashFlowFilter]
+  );
 
   const cashFlowChartData = {
     labels: monthlyCashFlow.months,

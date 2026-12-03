@@ -516,13 +516,15 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
     const weekItemFuel = weekItems.reduce((a, i) => a + getBreakdown(i).fuelCost, 0);
     const weekItemStreet = weekItems.reduce((a, i) => a + getBreakdown(i).streetCost, 0);
     const weekItemMaint = weekItems.reduce((a, i) => a + getBreakdown(i).maintenanceReserve, 0);
-    const weekLucroLivreSignedSum = weekItems.reduce(
-      (a, i) => a + getBreakdown(i).lucroLivreSigned,
-      0
-    );
+    const weekLucroLivreSignedSum = weekItems.reduce((a, i) => {
+      const bd = getBreakdown(i);
+      // Lotes/tanques abertos com saldo parcial negativo não reduzem o lucro de itens já fechados na semana
+      const val = i.status === 'received' ? bd.lucroLivreSigned : bd.lucroLivre;
+      return a + val;
+    }, 0);
     const weekReceivedLucroLivreSignedSum = weekItems
       .filter((i) => i.status === 'received')
-      .reduce((a, i) => a + getBreakdown(i).lucroLivreSigned, 0);
+      .reduce((a, i) => a + getBreakdown(i).lucroLivre, 0);
 
     const hasP1 = weekItems.some((i) => i.owner === 'partner1');
     const hasP2 = weekItems.some((i) => i.owner === 'partner2');
@@ -544,7 +546,7 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
     const weekLucroLivre = Math.max(0, Number((weekLucroLivreSignedSum - appliedFuel).toFixed(2)));
     const weekReceivedLucroLivre = Math.max(
       0,
-      Math.min(weekLucroLivre, Number((weekReceivedLucroLivreSignedSum - appliedFuel).toFixed(2)))
+      Number((weekReceivedLucroLivreSignedSum - appliedFuel).toFixed(2))
     );
     const weekPendingLucroLivre = Math.max(
       0,
@@ -594,9 +596,11 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
     const bd = getBreakdown(i);
     const isRec = i.status === 'received';
     const isTithe = isRec && i.applyTitheAndOffering !== false;
+    // Lote aberto no Ceasa ou tanque em giro não gera saldo negativo que reduza lotes já fechados no mês
+    const effectiveItemLucro = isRec ? bd.lucroLivre : bd.lucroLivre;
 
     if (i.owner === 'joint') {
-      const sp = splitJointAmount(bd.lucroLivreSigned);
+      const sp = splitJointAmount(effectiveItemLucro);
       const spMaint = splitJointAmount(bd.maintenanceReserve);
       p1SignedLucroLivre += sp.p1;
       p2SignedLucroLivre += sp.p2;
@@ -613,21 +617,21 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
         p2TitheableSigned += sp.p2;
       }
     } else if (i.owner === 'partner2') {
-      p2SignedLucroLivre += bd.lucroLivreSigned;
+      p2SignedLucroLivre += effectiveItemLucro;
       p2Maint += bd.maintenanceReserve;
       if (isRec) {
-        p2ReceivedSigned += bd.lucroLivreSigned;
+        p2ReceivedSigned += effectiveItemLucro;
         p2ReceivedMaint += bd.maintenanceReserve;
       }
-      if (isTithe) p2TitheableSigned += bd.lucroLivreSigned;
+      if (isTithe) p2TitheableSigned += effectiveItemLucro;
     } else {
-      p1SignedLucroLivre += bd.lucroLivreSigned;
+      p1SignedLucroLivre += effectiveItemLucro;
       p1Maint += bd.maintenanceReserve;
       if (isRec) {
-        p1ReceivedSigned += bd.lucroLivreSigned;
+        p1ReceivedSigned += effectiveItemLucro;
         p1ReceivedMaint += bd.maintenanceReserve;
       }
-      if (isTithe) p1TitheableSigned += bd.lucroLivreSigned;
+      if (isTithe) p1TitheableSigned += effectiveItemLucro;
     }
   });
 
@@ -650,11 +654,11 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
 
   const p1ReceivedLucroLivre = Math.max(
     0,
-    Math.min(p1LucroLivre, Number((p1ReceivedSigned - p1WeeklyFuel).toFixed(2)))
+    Number((p1ReceivedSigned - p1WeeklyFuel).toFixed(2))
   );
   const p2ReceivedLucroLivre = Math.max(
     0,
-    Math.min(p2LucroLivre, Number((p2ReceivedSigned - p2WeeklyFuel).toFixed(2)))
+    Number((p2ReceivedSigned - p2WeeklyFuel).toFixed(2))
   );
 
   const p1ReceivedNet = Math.max(
@@ -1057,22 +1061,47 @@ export function syncMonthIncomeAndTitheTransactions(state, targetYearMonth) {
     newTransactions.splice(donIdx, 1);
   }
 
-  // 5. Contas Fixas Recorrentes Contínuas (sem data final / isIndefinite)
-  // Remove lançamentos automáticos pendentes de contas contínuas em meses futuros (> ym) para nunca acumular saldo infinito ao apenas navegar pelos meses
+  // 5. Contas Fixas Recorrentes Contínuas (sem data final / isIndefinite) e limpeza de provisões automáticas futuras não editadas
+  const nowDate = new Date();
+  const realCurrentYm = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}`;
+  const keepThroughYm = ym >= realCurrentYm ? ym : realCurrentYm;
+
   for (let i = newTransactions.length - 1; i >= 0; i--) {
     const t = newTransactions[i];
+    if (!t.dueDate || t.status === 'paid' || t.alreadyFundedInCdi || t.isCustomEdited) {
+      continue;
+    }
+    const txYm = t.dueDate.slice(0, 7);
+    if (txYm <= keepThroughYm) continue;
+
+    const txIdStr = String(t.id || '');
     const isAutoIndef =
       t.isIndefiniteRecurrence ||
-      String(t.id || '').startsWith('tx-indef-') ||
-      String(t.id || '').startsWith('tx-rec-');
-    if (
-      isAutoIndef &&
-      t.status === 'pending' &&
-      t.dueDate &&
-      t.dueDate.slice(0, 7) > ym
-    ) {
+      txIdStr.startsWith('tx-indef-') ||
+      txIdStr.startsWith('tx-rec-');
+
+    if (isAutoIndef) {
       const parentComm = (state.commitments || []).find((c) => c.id === t.commitmentId);
-      if (!parentComm || parentComm.isIndefinite) {
+      const hasCustomAmount =
+        parentComm &&
+        Number(parentComm.monthlyAmount) > 0 &&
+        Math.abs(Number(t.amount || 0) - Number(parentComm.monthlyAmount)) > 0.009;
+      if (!hasCustomAmount && (!parentComm || parentComm.isIndefinite)) {
+        newTransactions.splice(i, 1);
+      }
+      continue;
+    }
+
+    const isAutoIncomeOrTithe =
+      txIdStr.startsWith('tx-inc-') ||
+      txIdStr.startsWith('tx-diz-') ||
+      txIdStr.startsWith('tx-don-');
+    if (isAutoIncomeOrTithe) {
+      const hasMonthIncomeOverride = Boolean(state.monthlyIncomes?.[txYm]);
+      const hasMonthExtras = (state.extraIncomes || []).some(
+        (e) => e.date && e.date.startsWith(txYm)
+      );
+      if (!hasMonthIncomeOverride && !hasMonthExtras) {
         newTransactions.splice(i, 1);
       }
     }
@@ -1119,5 +1148,106 @@ export function syncMonthIncomeAndTitheTransactions(state, targetYearMonth) {
   });
 
   return newTransactions;
+}
+
+export function computeAnnualCashFlow(state, cashFlowYear, cashFlowFilter = 'all') {
+  const months = [
+    'Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun',
+    'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'
+  ];
+  const transactions = state?.transactions || [];
+  const commitments = state?.commitments || [];
+  const couple = state?.couple || {};
+  const ownerFilter = state?.ownerFilter || 'all';
+
+  const filteredTransactions = transactions.filter((tx) => {
+    if (ownerFilter === 'all') return true;
+    return tx.owner === ownerFilter;
+  });
+
+  const activeIndefiniteComms = commitments.filter(
+    (c) => c.type === 'recurring' && c.isIndefinite && c.active !== false
+  );
+
+  const values = months.map((label, idx) => {
+    const ym = `${cashFlowYear}-${String(idx + 1).padStart(2, '0')}`;
+    const allMonthExpenses = transactions.filter(
+      (t) => t.type === 'expense' && t.dueDate && t.dueDate.startsWith(ym)
+    );
+    const list = filteredTransactions.filter(
+      (t) => t.type === 'expense' && t.dueDate && t.dueDate.startsWith(ym)
+    );
+    const filteredList = list.filter((t) => {
+      if (cashFlowFilter === 'paid') return t.status === 'paid';
+      if (cashFlowFilter === 'pending') return t.status === 'pending';
+      return true;
+    });
+    let sum = filteredList.reduce((acc, t) => acc + Number(t.amount || 0), 0);
+
+    // Projeta contas fixas contínuas (♾️ Fixa Mensal) ainda não materializadas nos meses futuros do gráfico anual
+    let projectedIndefCount = 0;
+    const isPastOrCurrentRef = ym <= '2026-11';
+    const autoProjStatus = isPastOrCurrentRef ? 'paid' : 'pending';
+
+    activeIndefiniteComms.forEach((c) => {
+      if (c.startDate && c.startDate.slice(0, 7) > ym) return;
+      const alreadyMaterialized = allMonthExpenses.some((t) => t.commitmentId === c.id);
+      if (alreadyMaterialized) return;
+      const amt = Number(c.monthlyAmount || c.totalAmount || 0);
+      if (amt <= 0) return;
+      projectedIndefCount += 1;
+      const cOwner = c.owner || 'joint';
+      const matchesOwner = ownerFilter === 'all' || cOwner === ownerFilter;
+      const matchesStatus = cashFlowFilter === 'all' || cashFlowFilter === autoProjStatus;
+      if (matchesOwner && matchesStatus) {
+        sum += amt;
+      }
+    });
+
+    // Se o mês possui compromissos ativos mas ainda não foi visitado na Sidebar (sem tx-diz materializado),
+    // somar a primícia prevista do mês para manter consistência 100% estável no gráfico anual
+    const hasMaterializedAutoTithe = allMonthExpenses.some((t) =>
+      isAutoTitheOrDonationTransaction(t)
+    );
+    const hasAnyActivityInMonth = allMonthExpenses.length > 0 || projectedIndefCount > 0;
+    if (couple.titheEnabled && !hasMaterializedAutoTithe && hasAnyActivityInMonth) {
+      if (cashFlowFilter === 'all' || cashFlowFilter === autoProjStatus) {
+        const eff = getEffectiveMonthIncome(state, ym);
+        const tithePct = Number(couple.tithePercent ?? 10);
+        const p1OffPct = Number(couple.partner1OfferingPercent ?? 5);
+        const p2OffPct = Number(couple.partner2OfferingPercent ?? 5);
+        const mExtraSummary = getMonthlyExtraNetSummary(state, ym);
+        const p1Ex = couple.includeExtraInTithe ? mExtraSummary.p1TitheableNet : 0;
+        const p2Ex = couple.includeExtraInTithe ? mExtraSummary.p2TitheableNet : 0;
+        const p1TitheVal = Number(
+          (((eff.partner1Income + p1Ex) * (tithePct + p1OffPct)) / 100).toFixed(2)
+        );
+        const p2TitheVal = Number(
+          (((eff.partner2Income + p2Ex) * (tithePct + p2OffPct)) / 100).toFixed(2)
+        );
+        if (ownerFilter === 'all' || ownerFilter === 'partner1') sum += p1TitheVal;
+        if (ownerFilter === 'all' || ownerFilter === 'partner2') sum += p2TitheVal;
+      }
+    }
+
+    return { label, ym, sum: Number(sum.toFixed(2)) };
+  });
+
+  const activeMonths = values.filter((v) => v.sum > 0);
+  const totalYearVolume = values.reduce((acc, v) => acc + v.sum, 0);
+  const avgActiveMonth = activeMonths.length > 0 ? totalYearVolume / activeMonths.length : 0;
+  const peakMonth = values.reduce(
+    (max, cur) => (cur.sum > max.sum ? cur : max),
+    { label: '-', sum: 0 }
+  );
+
+  return {
+    months,
+    values,
+    activeMonthsCount: activeMonths.length,
+    totalYearVolume,
+    avgActiveMonth,
+    peakMonth
+  };
 }
 

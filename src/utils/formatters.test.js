@@ -8,7 +8,8 @@ import {
   getMonthlyExtraNetSummary,
   getMonthlyCdiReserveSummary,
   computeTankMonthSplit,
-  syncMonthIncomeAndTitheTransactions
+  syncMonthIncomeAndTitheTransactions,
+  computeAnnualCashFlow
 } from './formatters';
 
 describe('formatCurrencyInput & parseCurrencyInput', () => {
@@ -382,6 +383,45 @@ describe('getMonthlyExtraNetSummary', () => {
     const closedTxs = syncMonthIncomeAndTitheTransactions(closedState, '2026-12');
     expect(closedTxs.find((t) => t.category === 'dizimo')?.amount).toBe(15);
   });
+
+  it('never reduces already-closed batch profit when a new Ceasa fruit batch is opened with initial cost and 0 sales', () => {
+    const state = {
+      selectedMonth: '2026-12',
+      extraIncomes: [
+        {
+          id: 'uber-1-closed',
+          type: 'uber',
+          date: '2026-12-02',
+          owner: 'partner1',
+          grossAmount: 500,
+          fuelCost: 150,
+          extraStreetCost: 50,
+          maintenanceReservePct: 10,
+          status: 'received',
+          tankClosed: true,
+          applyTitheAndOffering: true
+        },
+        {
+          id: 'fruit-2-open',
+          type: 'fruits',
+          date: '2026-12-05',
+          owner: 'partner1',
+          purchaseCost: 400,
+          initialGrossAmount: 0,
+          tankLogs: [],
+          status: 'pending',
+          tankClosed: false,
+          applyTitheAndOffering: true
+        }
+      ],
+      weeklyExtraFuelCosts: {}
+    };
+
+    const summary = getMonthlyExtraNetSummary(state, '2026-12');
+    expect(summary.p1TitheableNet).toBe(300);
+    expect(summary.p1ReceivedNet).toBe(270);
+    expect(summary.totalReceivedNet).toBe(270);
+  });
 });
 
 describe('syncMonthIncomeAndTitheTransactions', () => {
@@ -490,6 +530,64 @@ describe('syncMonthIncomeAndTitheTransactions', () => {
       amount: 450,
       dueDate: '2028-05-10'
     });
+  });
+
+  it('preserves customized indefinite recurring bills and CDI reserve flags when navigating backward to past months, and cleans unedited future auto-items', () => {
+    const state = {
+      selectedMonth: '2026-12',
+      couple: {
+        partner1Name: 'Wesley',
+        partner2Name: 'Beatriz',
+        partner1Income: 5000,
+        partner2Income: 3000,
+        titheEnabled: true,
+        tithePercent: 10,
+        partner1OfferingPercent: 5,
+        partner2OfferingPercent: 5
+      },
+      commitments: [
+        {
+          id: 'comm-health',
+          title: 'Plano de Saúde Casal',
+          type: 'recurring',
+          isIndefinite: true,
+          active: true,
+          category: 'saude',
+          monthlyAmount: 450,
+          totalAmount: 450,
+          startDate: '2026-11-10',
+          dueDay: 10,
+          owner: 'joint',
+          paymentMethod: 'PIX'
+        }
+      ],
+      transactions: []
+    };
+
+    // Materializa Dez/2026 e edita valor + Reserva CDI
+    state.transactions = syncMonthIncomeAndTitheTransactions(state, '2026-12').map((t) =>
+      t.id === 'tx-indef-comm-health-2026-12'
+        ? { ...t, amount: 512.9, alreadyFundedInCdi: true, isCustomEdited: true }
+        : t
+    );
+
+    // Visita meses futuros de 2027 e depois consulta Nov/2026
+    state.transactions = syncMonthIncomeAndTitheTransactions(state, '2027-06');
+    state.transactions = syncMonthIncomeAndTitheTransactions(state, '2026-11');
+
+    // Volta para Dez/2026: edição de 512.9 e CDI seguem intactos, e provisões fantasmas de 2027-06 foram limpas
+    state.transactions = syncMonthIncomeAndTitheTransactions(state, '2026-12');
+    const decHealth = state.transactions.find(
+      (t) => t.commitmentId === 'comm-health' && t.dueDate.startsWith('2026-12')
+    );
+    expect(decHealth?.amount).toBe(512.9);
+    expect(decHealth?.alreadyFundedInCdi).toBe(true);
+    expect(state.transactions.filter((t) => t.dueDate.startsWith('2027-06'))).toHaveLength(0);
+
+    // E o Gráfico Anual de 2027 projeta a conta fixa contínua nos 12 meses sem precisar materializar
+    const cashFlow2027 = computeAnnualCashFlow(state, '2027', 'all');
+    expect(cashFlow2027.activeMonthsCount).toBe(12);
+    expect(cashFlow2027.values[0].sum).toBeGreaterThanOrEqual(450);
   });
 });
 

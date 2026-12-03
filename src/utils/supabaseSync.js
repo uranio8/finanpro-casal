@@ -222,6 +222,36 @@ function mergeArrayById(localArr = [], remoteArr = [], deletedIds = {}) {
   return Array.from(map.values());
 }
 
+function mergeDeletedIdsMap(localDel = {}, remoteDel = {}) {
+  const merged = { ...(remoteDel || {}) };
+  Object.entries(localDel || {}).forEach(([id, ts]) => {
+    const existing = merged[id];
+    if (!existing || new Date(ts).getTime() > new Date(existing).getTime()) {
+      merged[id] = ts;
+    }
+  });
+  return merged;
+}
+
+function mergeKeyedObjectsByTimestamp(localMap = {}, remoteMap = {}, deletedIds = {}, keyPrefix = 'map') {
+  const keys = new Set([...Object.keys(remoteMap || {}), ...Object.keys(localMap || {})]);
+  const result = {};
+  keys.forEach((k) => {
+    const delKey = `${keyPrefix}:${k}`;
+    const delTs = deletedIds?.[delKey] ? new Date(deletedIds[delKey]).getTime() : 0;
+    const loc = localMap?.[k];
+    const rem = remoteMap?.[k];
+    const locTs = loc?.updatedAt ? new Date(loc.updatedAt).getTime() : 0;
+    const remTs = rem?.updatedAt ? new Date(rem.updatedAt).getTime() : 0;
+    const chosen = loc && rem ? (locTs >= remTs ? loc : rem) : loc || rem;
+    const chosenTs = Math.max(locTs, remTs);
+    if (chosen && !(delTs > 0 && delTs > chosenTs)) {
+      result[k] = chosen;
+    }
+  });
+  return result;
+}
+
 export function mergeCloudAndLocalState(localState, remoteState) {
   if (!remoteState || typeof remoteState !== 'object') return localState;
   if (!localState || typeof localState !== 'object') return remoteState;
@@ -229,36 +259,52 @@ export function mergeCloudAndLocalState(localState, remoteState) {
   const localClearedTs = localState.clearedAt ? new Date(localState.clearedAt).getTime() : 0;
   const remoteClearedTs = remoteState.clearedAt ? new Date(remoteState.clearedAt).getTime() : 0;
 
-  // Se o remoto foi zerado mais recentemente que qualquer alteração local, respeita o estado zerado remoto
+  // Se o remoto foi zerado mais recentemente que qualquer alteração local, respeita o estado zerado remoto (mantendo mês visualizado local)
   if (remoteClearedTs > localClearedTs) {
-    return remoteState;
+    return {
+      ...remoteState,
+      selectedMonth: localState.selectedMonth || remoteState.selectedMonth,
+      ownerFilter: localState.ownerFilter || remoteState.ownerFilter || 'all'
+    };
   }
 
-  const mergedDeletedIds = {
-    ...(localState.deletedIds || {}),
-    ...(remoteState.deletedIds || {})
-  };
+  const mergedDeletedIds = mergeDeletedIdsMap(localState.deletedIds, remoteState.deletedIds);
 
   const mergedWeeklyFuel = { ...(remoteState.weeklyExtraFuelCosts || {}) };
   Object.entries(localState.weeklyExtraFuelCosts || {}).forEach(([ym, weeks]) => {
     mergedWeeklyFuel[ym] = { ...(mergedWeeklyFuel[ym] || {}), ...(weeks || {}) };
   });
 
+  const localCoupleTs = localState.couple?.updatedAt
+    ? new Date(localState.couple.updatedAt).getTime()
+    : 0;
+  const remoteCoupleTs = remoteState.couple?.updatedAt
+    ? new Date(remoteState.couple.updatedAt).getTime()
+    : 0;
+  const mergedCouple =
+    localCoupleTs > remoteCoupleTs
+      ? { ...(remoteState.couple || {}), ...(localState.couple || {}) }
+      : { ...(localState.couple || {}), ...(remoteState.couple || {}) };
+
   return {
-    ...localState,
     ...remoteState,
-    couple: {
-      ...(localState.couple || {}),
-      ...(remoteState.couple || {})
-    },
-    monthlyIncomes: {
-      ...(localState.monthlyIncomes || {}),
-      ...(remoteState.monthlyIncomes || {})
-    },
-    monthlySettlements: {
-      ...(localState.monthlySettlements || {}),
-      ...(remoteState.monthlySettlements || {})
-    },
+    ...localState,
+    // Preserva sempre o mês e filtro de visualização que cada pessoa está olhando no próprio celular
+    selectedMonth: localState.selectedMonth || remoteState.selectedMonth,
+    ownerFilter: localState.ownerFilter || remoteState.ownerFilter || 'all',
+    couple: mergedCouple,
+    monthlyIncomes: mergeKeyedObjectsByTimestamp(
+      localState.monthlyIncomes,
+      remoteState.monthlyIncomes,
+      mergedDeletedIds,
+      'income'
+    ),
+    monthlySettlements: mergeKeyedObjectsByTimestamp(
+      localState.monthlySettlements,
+      remoteState.monthlySettlements,
+      mergedDeletedIds,
+      'settlement'
+    ),
     weeklyExtraFuelCosts: mergedWeeklyFuel,
     deletedIds: mergedDeletedIds,
     cards: mergeArrayById(localState.cards, remoteState.cards, mergedDeletedIds),
