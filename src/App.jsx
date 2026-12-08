@@ -1344,6 +1344,66 @@ export default function App() {
     showToast('Item removido do tanque e lucro atualizado.');
   };
 
+  const handleUpdateUberTankLog = (tankId, logId, updatedEntry) => {
+    if (!tankId || !logId || !updatedEntry || Number(updatedEntry.amount) <= 0) return;
+    const nowIso = new Date().toISOString();
+    setState((prev) => {
+      const targetItem = (prev.extraIncomes || []).find((i) => i.id === tankId);
+      if (!targetItem || !Array.isArray(targetItem.tankLogs)) return prev;
+      const targetYm = targetItem.date ? targetItem.date.slice(0, 7) : prev.selectedMonth;
+
+      const nextExtraIncomes = (prev.extraIncomes || []).map((item) => {
+        if (item.id !== tankId || !Array.isArray(item.tankLogs)) return item;
+        const nextLogs = item.tankLogs.map((l) =>
+          l.id === logId
+            ? {
+                ...l,
+                date: updatedEntry.date || l.date,
+                kind: updatedEntry.kind || l.kind,
+                fruitId: updatedEntry.fruitId !== undefined ? updatedEntry.fruitId : l.fruitId,
+                qtySold:
+                  updatedEntry.qtySold !== undefined
+                    ? Number(updatedEntry.qtySold) > 0
+                      ? Number(updatedEntry.qtySold)
+                      : 0
+                    : l.qtySold,
+                unit: updatedEntry.unit !== undefined ? updatedEntry.unit : l.unit,
+                label: (updatedEntry.label || '').trim() || l.label,
+                amount: Number(Number(updatedEntry.amount).toFixed(2))
+              }
+            : l
+        );
+        const updatedDraft = {
+          ...item,
+          initialGrossAmount: 0,
+          initialStreetCost: 0,
+          tankLogs: nextLogs,
+          updatedAt: nowIso
+        };
+        const bd = computeUberItemBreakdown(updatedDraft);
+        return {
+          ...updatedDraft,
+          fuelCost: bd.fuelCost,
+          purchaseCost: item.type === 'fruits' ? bd.fuelCost : item.purchaseCost,
+          grossAmount: bd.rawGross,
+          extraStreetCost: bd.streetCost,
+          maintenanceReserveAmount: bd.maintenanceReserve,
+          amount: bd.lucroLivreSigned
+        };
+      });
+
+      const nextState = {
+        ...prev,
+        extraIncomes: nextExtraIncomes
+      };
+      return {
+        ...nextState,
+        transactions: syncMonthIncomeAndTitheTransactions(nextState, targetYm)
+      };
+    });
+    showToast('Lançamento do tanque atualizado e lucro recalculado! ✏️✨');
+  };
+
   const handleToggleUberTankClosed = (tankId) => {
     const nowIso = new Date().toISOString();
     let closedNow = true;
@@ -2705,6 +2765,7 @@ export default function App() {
               onCarryFuelToNextMonth={handleCarryFuelToNextMonth}
               onTransferUberMaintenanceToGoal={handleTransferUberMaintenanceToGoal}
               onAddUberTankLog={handleAddUberTankLog}
+              onUpdateUberTankLog={handleUpdateUberTankLog}
               onRemoveUberTankLog={handleRemoveUberTankLog}
               onToggleUberTankClosed={handleToggleUberTankClosed}
             />

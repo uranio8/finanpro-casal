@@ -1005,9 +1005,12 @@ body {
   position: absolute;
   left: 12px;
   color: var(--text-muted);
+  pointer-events: none;
+  z-index: 1;
 }
 
-.search-input-wrap input {
+.search-input-wrap input,
+.search-input-wrap input[type='text'] {
   width: 100%;
   padding: 9px 12px 9px 36px;
   border-radius: 10px;
@@ -1065,10 +1068,10 @@ input[type='date']:focus {
 
 .data-table th {
   text-align: left;
-  padding: 12px 14px;
-  font-size: 11.5px;
+  padding: 11px 10px;
+  font-size: 11px;
   text-transform: uppercase;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.4px;
   color: var(--text-muted);
   border-bottom: 2px solid var(--border-color);
   white-space: nowrap;
@@ -1085,7 +1088,7 @@ input[type='date']:focus {
 }
 
 .data-table td {
-  padding: 14px 14px;
+  padding: 12px 10px;
   border-bottom: 1px solid var(--border-color);
   vertical-align: middle;
 }
@@ -2598,6 +2601,198 @@ td.text-center .row-actions {
   select,
   textarea {
     font-size: 16px !important;
+  }
+}
+
+/* EXTRATO ORGANIZADO EM 2 COLUNAS DOS TANQUES UBER & LOTES DE FRUTAS */
+.tank-ledger-wrap {
+  margin-top: 12px;
+}
+
+.tank-ledger-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 0 2px;
+}
+
+.tank-ledger-summary-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.tank-ledger-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+
+.tank-ledger-col {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 11px;
+  padding: 10px 12px;
+}
+
+.tank-ledger-col-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 7px;
+  margin-bottom: 7px;
+  border-bottom: 1px dashed var(--border-color);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.tank-ledger-col-head small {
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.tank-ledger-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tank-ledger-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid transparent;
+  font-size: 12.5px;
+  transition: border-color 0.15s ease;
+}
+
+.tank-ledger-row:hover {
+  border-color: var(--border-color);
+}
+
+.tank-ledger-row.editing {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.tank-ledger-row.fuel-base-row {
+  border: 1px dashed var(--border-color);
+}
+
+.tank-ledger-row-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.tank-ledger-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-main);
+}
+
+.tank-day-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.tank-day-badge.emerald {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.tank-day-badge.amber {
+  background: rgba(245, 158, 11, 0.14);
+  color: #d97706;
+}
+
+.tank-day-badge.neutral {
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+}
+
+.tank-ledger-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tank-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.tank-mini-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 2px 5px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 1;
+  transition: all 0.12s ease;
+}
+
+.tank-mini-btn:hover {
+  background: var(--bg-card);
+  color: var(--primary);
+}
+
+.tank-mini-btn.danger {
+  font-size: 14px;
+}
+
+.tank-mini-btn.danger:hover {
+  color: #dc2626;
+}
+
+.tank-ledger-empty {
+  padding: 8px 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.tank-ledger-col-foot {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-color);
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 760px) {
+  .tank-ledger-grid {
+    grid-template-columns: 1fr;
   }
 }
 

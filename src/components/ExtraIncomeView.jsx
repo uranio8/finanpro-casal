@@ -49,6 +49,37 @@ const FRUIT_EXPENSE_PRESETS = [
   '📉 Perda / Outros'
 ];
 
+const WEEKDAY_SHORT_PT = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+const WEEKDAY_FULL_PT = [
+  'Domingo',
+  'Segunda-feira',
+  'Terça-feira',
+  'Quarta-feira',
+  'Quinta-feira',
+  'Sexta-feira',
+  'Sábado'
+];
+
+function getWeekdayInfo(isoDate) {
+  if (!isoDate || typeof isoDate !== 'string') {
+    return { short: '', full: '', dayMonth: '' };
+  }
+  const parts = isoDate.slice(0, 10).split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) {
+    return { short: '', full: '', dayMonth: formatDateBR(isoDate).slice(0, 5) };
+  }
+  const [y, m, d] = parts;
+  const localDt = new Date(y, m - 1, d);
+  const dow = localDt.getDay();
+  const dd = String(d).padStart(2, '0');
+  const mm = String(m).padStart(2, '0');
+  return {
+    short: WEEKDAY_SHORT_PT[dow] || '',
+    full: WEEKDAY_FULL_PT[dow] || '',
+    dayMonth: `${dd}/${mm}`
+  };
+}
+
 export default function ExtraIncomeView({
   state,
   onAddExtraIncome,
@@ -61,6 +92,7 @@ export default function ExtraIncomeView({
   onCarryFuelToNextMonth,
   onTransferUberMaintenanceToGoal,
   onAddUberTankLog,
+  onUpdateUberTankLog,
   onRemoveUberTankLog,
   onToggleUberTankClosed
 }) {
@@ -75,9 +107,10 @@ export default function ExtraIncomeView({
   const [showUberAdvanced, setShowUberAdvanced] = useState(false);
 
   // Barra rápida inline nos Cards de Uber e Remessas de Frutas
-  const [quickBatchAction, setQuickBatchAction] = useState(null); // { itemId, itemType, kind: 'earning' | 'expense', date, label, amount }
+  const [quickBatchAction, setQuickBatchAction] = useState(null); // { itemId, editingLogId, itemType, kind: 'earning' | 'expense', date, label, amount, autoWeekdayLabel }
   const [batchTableExpanded, setBatchTableExpanded] = useState({});
   const [batchLogsExpanded, setBatchLogsExpanded] = useState({});
+  const [expandedHistoryRows, setExpandedHistoryRows] = useState({});
 
   const { extraIncomes = [], savedStudents = [], selectedMonth, couple, ownerFilter } = state;
 
@@ -806,16 +839,22 @@ export default function ExtraIncomeView({
     const firstFruit = preselectedFruit || fruitOptions[0] || null;
     const realFruitId =
       firstFruit?.id && !String(firstFruit.id).startsWith('__') ? firstFruit.id : null;
+    const defaultDt = getSmartDefaultDate();
+    const wk = getWeekdayInfo(defaultDt);
+    const isAutoUberDayLabel = !isFruits && kind === 'earning';
 
     setQuickBatchAction({
       itemId: item.id,
+      editingLogId: null,
       itemType: item.type,
+      appPlatform: item.appPlatform || 'Uber',
       kind,
+      autoWeekdayLabel: isAutoUberDayLabel,
       selectedOptionId: kind === 'earning' && firstFruit ? firstFruit.id : '',
       fruitId: kind === 'earning' ? realFruitId : null,
       unit: kind === 'earning' && firstFruit ? firstFruit.unit || 'kg' : '',
       qtySold: '',
-      date: getSmartDefaultDate(),
+      date: defaultDt,
       label:
         kind === 'expense'
           ? isFruits
@@ -825,24 +864,55 @@ export default function ExtraIncomeView({
           ? firstFruit.name
           : isFruits
           ? '🍓 Morango'
-          : `💰 Corridas ${item.appPlatform || 'Uber'}`,
+          : `Corridas — ${wk.full || item.appPlatform || 'Uber'}`,
       amount: ''
+    });
+  };
+
+  const handleEditBatchLog = (item, logEntry) => {
+    if (!item || !logEntry) return;
+    const isFruits = item.type === 'fruits';
+    const fruitOptions = isFruits ? getBatchFruitOptions(item) : [];
+    const matchedOpt =
+      fruitOptions.find((o) => o.id === logEntry.fruitId) ||
+      fruitOptions.find((o) => o.name === logEntry.label) ||
+      fruitOptions[0] ||
+      null;
+
+    setQuickBatchAction({
+      itemId: item.id,
+      editingLogId: logEntry.id,
+      itemType: item.type,
+      appPlatform: item.appPlatform || 'Uber',
+      kind: logEntry.kind === 'expense' ? 'expense' : 'earning',
+      autoWeekdayLabel: false,
+      selectedOptionId:
+        logEntry.kind === 'earning' && matchedOpt ? matchedOpt.id : '',
+      fruitId: logEntry.fruitId || null,
+      unit: logEntry.unit || matchedOpt?.unit || 'kg',
+      qtySold: Number(logEntry.qtySold) > 0 ? logEntry.qtySold : '',
+      date: logEntry.date || item.date || getSmartDefaultDate(),
+      label: logEntry.label || '',
+      amount: Number(logEntry.amount || 0)
     });
   };
 
   const handleSaveQuickBatchLog = (e) => {
     e.preventDefault();
     if (!quickBatchAction || Number(quickBatchAction.amount) <= 0) return;
-    if (onAddUberTankLog) {
-      onAddUberTankLog(quickBatchAction.itemId, {
-        date: quickBatchAction.date,
-        kind: quickBatchAction.kind,
-        fruitId: quickBatchAction.fruitId || null,
-        qtySold: Number(quickBatchAction.qtySold) > 0 ? Number(quickBatchAction.qtySold) : 0,
-        unit: quickBatchAction.unit || '',
-        label: quickBatchAction.label,
-        amount: Number(quickBatchAction.amount)
-      });
+    const payload = {
+      date: quickBatchAction.date,
+      kind: quickBatchAction.kind,
+      fruitId: quickBatchAction.fruitId || null,
+      qtySold: Number(quickBatchAction.qtySold) > 0 ? Number(quickBatchAction.qtySold) : 0,
+      unit: quickBatchAction.unit || '',
+      label: quickBatchAction.label,
+      amount: Number(quickBatchAction.amount)
+    };
+    if (quickBatchAction.editingLogId && onUpdateUberTankLog) {
+      onUpdateUberTankLog(quickBatchAction.itemId, quickBatchAction.editingLogId, payload);
+    } else if (onAddUberTankLog) {
+      onAddUberTankLog(quickBatchAction.itemId, payload);
     }
     setQuickBatchAction(null);
   };
@@ -862,6 +932,279 @@ export default function ExtraIncomeView({
         : couple.partner1Name}
     </span>
   );
+
+  // Extrato organizado em 2 colunas (Entradas por Dia vs. Gastos do Tanque/Lote)
+  const renderOrganizedTankLedger = (batch, split, logs, isFruits, options = {}) => {
+    const sortedEarningLogs = [...logs]
+      .filter((l) => l.kind !== 'expense')
+      .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+    const sortedExpenseLogs = [...logs]
+      .filter((l) => l.kind === 'expense')
+      .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+
+    const uniqueEarningDates = Array.from(
+      new Set(sortedEarningLogs.map((l) => l.date).filter(Boolean))
+    );
+    const weekdaySummary = uniqueEarningDates
+      .map((dt) => getWeekdayInfo(dt).short)
+      .filter(Boolean)
+      .join(', ');
+
+    const isCollapsible = options.collapsible !== false;
+    const isExpanded = !isCollapsible
+      ? true
+      : batchLogsExpanded[batch.id] !== undefined
+      ? batchLogsExpanded[batch.id]
+      : true;
+
+    const fuelDateInfo = getWeekdayInfo(batch.date);
+    const totalCosts = Number((split.fuelCost + split.streetCost).toFixed(2));
+
+    return (
+      <div className="tank-ledger-wrap">
+        {isCollapsible && (
+          <div className="tank-ledger-header">
+            <div className="tank-ledger-summary-text">
+              <i className="fa-solid fa-list-check" style={{ color: 'var(--primary)' }}></i>
+              <span>
+                <strong>
+                  {isFruits
+                    ? `${sortedEarningLogs.length} venda(s)`
+                    : `${uniqueEarningDates.length || sortedEarningLogs.length} ${
+                        (uniqueEarningDates.length || sortedEarningLogs.length) === 1
+                          ? 'dia rodado'
+                          : 'dias rodados'
+                      }`}
+                </strong>
+                {weekdaySummary ? ` (${weekdaySummary})` : ''}
+                {' · '}
+                <span>
+                  {sortedExpenseLogs.length}{' '}
+                  {isFruits
+                    ? 'custo(s) extra(s)'
+                    : sortedExpenseLogs.length === 1
+                    ? 'merenda/gasto'
+                    : 'merendas/gastos'}
+                </span>
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn-link"
+              style={{ fontSize: '12px', padding: 0 }}
+              onClick={() =>
+                setBatchLogsExpanded((prev) => ({
+                  ...prev,
+                  [batch.id]: !isExpanded
+                }))
+              }
+            >
+              {isExpanded ? 'Recolher lançamentos ▴' : 'Mostrar lançamentos ▾'}
+            </button>
+          </div>
+        )}
+
+        {isExpanded && (
+          <div className="tank-ledger-grid">
+            {/* COLUNA 1: ENTRADAS / DIAS RODADOS */}
+            <div className="tank-ledger-col">
+              <div className="tank-ledger-col-head">
+                <span>
+                  {isFruits ? '💰 Vendas Registradas' : '💰 Ganhos por Dia Rodado'}
+                  {uniqueEarningDates.length > 0 && !isFruits && (
+                    <small> ({uniqueEarningDates.length}d)</small>
+                  )}
+                </span>
+                <strong className="text-emerald font-mono-val">
+                  + {formatCurrency(split.rawGross)}
+                </strong>
+              </div>
+
+              {sortedEarningLogs.length === 0 ? (
+                <div className="tank-ledger-empty">
+                  {isFruits
+                    ? 'Nenhuma venda lançada ainda neste lote.'
+                    : 'Nenhuma corrida lançada ainda neste tanque.'}
+                </div>
+              ) : (
+                <div className="tank-ledger-list">
+                  {sortedEarningLogs.map((lg) => {
+                    const wk = getWeekdayInfo(lg.date);
+                    const isEditingThis =
+                      quickBatchAction?.itemId === batch.id &&
+                      quickBatchAction?.editingLogId === lg.id;
+                    return (
+                      <div
+                        key={lg.id}
+                        className={`tank-ledger-row ${isEditingThis ? 'editing' : ''}`}
+                      >
+                        <div className="tank-ledger-row-left">
+                          <span className="tank-day-badge emerald">
+                            {wk.short ? `${wk.short} · ${wk.dayMonth}` : wk.dayMonth}
+                          </span>
+                          <span className="tank-ledger-label" title={lg.label}>
+                            {lg.label}
+                            {Number(lg.qtySold) > 0 ? ` (${lg.qtySold} ${lg.unit || ''})` : ''}
+                          </span>
+                        </div>
+                        <div className="tank-ledger-row-right">
+                          <strong className="text-emerald font-mono-val">
+                            +{formatCurrency(lg.amount)}
+                          </strong>
+                          {!options.readOnlyActions && (
+                            <span className="tank-row-actions">
+                              {onUpdateUberTankLog && (
+                                <button
+                                  type="button"
+                                  className="tank-mini-btn"
+                                  title="Editar este lançamento"
+                                  onClick={() => handleEditBatchLog(batch, lg)}
+                                >
+                                  <i className="fa-solid fa-pen"></i>
+                                </button>
+                              )}
+                              {onRemoveUberTankLog && (
+                                <button
+                                  type="button"
+                                  className="tank-mini-btn danger"
+                                  title="Remover este lançamento"
+                                  onClick={() => onRemoveUberTankLog(batch.id, lg.id)}
+                                >
+                                  ×
+                                </button>
+                              )}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* COLUNA 2: GASTOS & CUSTOS DESTE TANQUE / LOTE */}
+            <div className="tank-ledger-col">
+              <div className="tank-ledger-col-head">
+                <span>{isFruits ? '🛒 Custos & Embalagens' : '🍔 Gastos Deste Tanque'}</span>
+                <strong className="text-amber font-mono-val">
+                  - {formatCurrency(totalCosts)}
+                </strong>
+              </div>
+
+              <div className="tank-ledger-list">
+                {split.fuelCost > 0 && (
+                  <div className="tank-ledger-row fuel-base-row">
+                    <div className="tank-ledger-row-left">
+                      <span className="tank-day-badge amber">
+                        {fuelDateInfo.short
+                          ? `${fuelDateInfo.short} · ${fuelDateInfo.dayMonth}`
+                          : fuelDateInfo.dayMonth}
+                      </span>
+                      <span className="tank-ledger-label">
+                        <strong>
+                          {isFruits ? '🛒 Compra do Lote' : '⛽ Abastecimento'}
+                        </strong>
+                      </span>
+                    </div>
+                    <div className="tank-ledger-row-right">
+                      <strong className="text-amber font-mono-val">
+                        -{formatCurrency(split.fuelCost)}
+                      </strong>
+                      {!options.readOnlyActions && (
+                        <span className="tank-row-actions">
+                          <button
+                            type="button"
+                            className="tank-mini-btn"
+                            title={
+                              isFruits
+                                ? 'Editar custo da compra de frutas'
+                                : 'Editar valor do abastecimento'
+                            }
+                            onClick={() => openEditModal(batch)}
+                          >
+                            <i className="fa-solid fa-pen"></i>
+                          </button>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {sortedExpenseLogs.map((lg) => {
+                  const wk = getWeekdayInfo(lg.date);
+                  const isEditingThis =
+                    quickBatchAction?.itemId === batch.id &&
+                    quickBatchAction?.editingLogId === lg.id;
+                  return (
+                    <div
+                      key={lg.id}
+                      className={`tank-ledger-row ${isEditingThis ? 'editing' : ''}`}
+                    >
+                      <div className="tank-ledger-row-left">
+                        <span className="tank-day-badge neutral">
+                          {wk.short ? `${wk.short} · ${wk.dayMonth}` : wk.dayMonth}
+                        </span>
+                        <span className="tank-ledger-label" title={lg.label}>
+                          {lg.label}
+                        </span>
+                      </div>
+                      <div className="tank-ledger-row-right">
+                        <strong className="text-amber font-mono-val">
+                          -{formatCurrency(lg.amount)}
+                        </strong>
+                        {!options.readOnlyActions && (
+                          <span className="tank-row-actions">
+                            {onUpdateUberTankLog && (
+                              <button
+                                type="button"
+                                className="tank-mini-btn"
+                                title="Editar este gasto"
+                                onClick={() => handleEditBatchLog(batch, lg)}
+                              >
+                                <i className="fa-solid fa-pen"></i>
+                              </button>
+                            )}
+                            {onRemoveUberTankLog && (
+                              <button
+                                type="button"
+                                className="tank-mini-btn danger"
+                                title="Remover este gasto"
+                                onClick={() => onRemoveUberTankLog(batch.id, lg.id)}
+                              >
+                                ×
+                              </button>
+                            )}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {split.fuelCost <= 0 && sortedExpenseLogs.length === 0 && (
+                  <div className="tank-ledger-empty">Nenhum custo lançado neste giro.</div>
+                )}
+              </div>
+
+              {split.fuelCost > 0 && sortedExpenseLogs.length > 0 && (
+                <div className="tank-ledger-col-foot">
+                  <span>
+                    {isFruits ? 'Compra' : 'Gasolina'}:{' '}
+                    <strong>{formatCurrency(split.fuelCost)}</strong>
+                  </span>
+                  <span>
+                    {isFruits ? 'Extras' : 'Merendas/Rua'}:{' '}
+                    <strong>{formatCurrency(split.streetCost)}</strong>
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   // Renderizador compartilhado de Card Interativo (usado tanto p/ Tanques Uber quanto p/ Remessas de Frutas!)
   const renderInteractiveBatchCard = (batch, mode = 'uber') => {
@@ -1266,9 +1609,18 @@ export default function ExtraIncomeView({
                   type="date"
                   required
                   value={quickBatchAction.date}
-                  onChange={(e) =>
-                    setQuickBatchAction((prev) => ({ ...prev, date: e.target.value }))
-                  }
+                  onChange={(e) => {
+                    const nextDt = e.target.value;
+                    const wk = getWeekdayInfo(nextDt);
+                    setQuickBatchAction((prev) => ({
+                      ...prev,
+                      date: nextDt,
+                      label:
+                        prev.autoWeekdayLabel && wk.full
+                          ? `Corridas — ${wk.full}`
+                          : prev.label
+                    }));
+                  }}
                   style={{ padding: '6px 8px', fontSize: '12.5px' }}
                 />
               </div>
@@ -1317,7 +1669,11 @@ export default function ExtraIncomeView({
                     type="text"
                     value={quickBatchAction.label}
                     onChange={(e) =>
-                      setQuickBatchAction((prev) => ({ ...prev, label: e.target.value }))
+                      setQuickBatchAction((prev) => ({
+                        ...prev,
+                        label: e.target.value,
+                        autoWeekdayLabel: false
+                      }))
                     }
                     style={{ padding: '6px 8px', fontSize: '12.5px' }}
                   />
@@ -1362,7 +1718,7 @@ export default function ExtraIncomeView({
 
               <div style={{ display: 'flex', gap: '6px' }}>
                 <button type="submit" className="btn btn-sm btn-primary">
-                  Salvar
+                  {quickBatchAction.editingLogId ? 'Salvar Edição' : 'Salvar'}
                 </button>
                 <button
                   type="button"
@@ -1377,78 +1733,9 @@ export default function ExtraIncomeView({
           );
         })()}
 
-        {/* HISTÓRICO DE PÍLULAS DO LOTE / TANQUE (COMPACTADO SE > 5 ITENS) */}
-        {logs.length > 0 && (() => {
-          const showAllLogs = Boolean(batchLogsExpanded[batch.id]) || logs.length <= 5;
-          const visibleLogs = showAllLogs ? logs : logs.slice(-5);
-
-          return (
-            <div style={{ marginTop: '10px', display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
-              {visibleLogs.map((lg) => (
-                <span
-                  key={lg.id}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '4px 9px',
-                    borderRadius: '999px',
-                    fontSize: '11.5px',
-                    background: 'var(--bg-card)',
-                    border: '1px solid var(--border-color)'
-                  }}
-                >
-                  <small style={{ color: 'var(--text-muted)' }}>
-                    {formatDateBR(lg.date).slice(0, 5)}
-                  </small>
-                  <span>
-                    {lg.label}
-                    {Number(lg.qtySold) > 0 ? ` (${lg.qtySold}${lg.unit || ''})` : ''}
-                  </span>
-                  <strong className={lg.kind === 'expense' ? 'text-amber' : 'text-emerald'}>
-                    {lg.kind === 'expense' ? '-' : '+'}
-                    {formatCurrency(lg.amount)}
-                  </strong>
-                  {onRemoveUberTankLog && (
-                    <button
-                      type="button"
-                      title="Remover este item"
-                      onClick={() => onRemoveUberTankLog(batch.id, lg.id)}
-                      style={{
-                        border: 'none',
-                        background: 'transparent',
-                        color: 'var(--text-muted)',
-                        cursor: 'pointer',
-                        padding: '0 2px',
-                        fontSize: '13px',
-                        lineHeight: 1
-                      }}
-                    >
-                      ×
-                    </button>
-                  )}
-                </span>
-              ))}
-              {logs.length > 5 && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-soft"
-                  style={{ padding: '3px 9px', fontSize: '11.5px', borderRadius: '999px' }}
-                  onClick={() =>
-                    setBatchLogsExpanded((prev) => ({
-                      ...prev,
-                      [batch.id]: !showAllLogs
-                    }))
-                  }
-                >
-                  {showAllLogs
-                    ? 'Mostrar menos ▴'
-                    : `+ Ver mais ${logs.length - 5} vendas ▾`}
-                </button>
-              )}
-            </div>
-          );
-        })()}
+        {/* EXTRATO ORGANIZADO EM 2 COLUNAS: GANHOS POR DIA vs. GASTOS DO TANQUE / LOTE */}
+        {(logs.length > 0 || split.fuelCost > 0) &&
+          renderOrganizedTankLedger(batch, split, logs, isFruits)}
       </div>
     );
   };
@@ -2306,8 +2593,25 @@ export default function ExtraIncomeView({
                 ? 'fa-car-side'
                 : 'fa-chalkboard-user';
 
+              const itemLogs = Array.isArray(item.tankLogs) ? item.tankLogs : [];
+              const hasExpandableLogs = (isUber || isFruits) && (itemLogs.length > 0 || split.fuelCost > 0);
+              const isRowExpanded = Boolean(expandedHistoryRows[item.id]);
+              const earningDates = Array.from(
+                new Set(
+                  itemLogs
+                    .filter((l) => l.kind !== 'expense' && l.date)
+                    .sort((a, b) => a.date.localeCompare(b.date))
+                    .map((l) => l.date)
+                )
+              );
+              const uberDaysNames = earningDates
+                .map((dt) => getWeekdayInfo(dt).short)
+                .filter(Boolean)
+                .join(', ');
+
               return (
-                <tr key={item.id}>
+                <React.Fragment key={item.id}>
+                <tr>
                   <td className="text-center">
                     <div>
                       <strong className="font-mono-val">{formatDateBR(item.date)}</strong>
@@ -2326,17 +2630,44 @@ export default function ExtraIncomeView({
                       </span>
                       <div>
                         <strong>{item.title}</strong>
-                        <small>
+                        <small style={{ display: 'block' }}>
                           {isFruits
                             ? `Venda de Frutas${
                                 split.roiPct > 0 ? ` · Retorno +${split.roiPct}%` : ''
                               }`
                             : isUber
-                            ? `Giro Uber (${(item.tankLogs || []).length} registros)`
+                            ? `${
+                                earningDates.length > 0
+                                  ? `${earningDates.length}d (${uberDaysNames})`
+                                  : 'Giro Uber'
+                              }${
+                                split.fuelCost > 0
+                                  ? ` · ⛽ ${formatCurrency(split.fuelCost)}`
+                                  : ''
+                              }${
+                                split.streetCost > 0
+                                  ? ` · 🍔 ${formatCurrency(split.streetCost)}`
+                                  : ''
+                              }`
                             : isClass
                             ? `${item.hoursOrQty}h × ${formatCurrency(item.unitPrice)}`
                             : item.notes || 'Comissão / Loja Virtual'}
                         </small>
+                        {hasExpandableLogs && (
+                          <button
+                            type="button"
+                            className="btn-link"
+                            style={{ fontSize: '11.5px', padding: 0, marginTop: '2px' }}
+                            onClick={() =>
+                              setExpandedHistoryRows((prev) => ({
+                                ...prev,
+                                [item.id]: !isRowExpanded
+                              }))
+                            }
+                          >
+                            {isRowExpanded ? 'Ocultar dias e gastos ▴' : 'Ver dias e gastos ▾'}
+                          </button>
+                        )}
                       </div>
                     </div>
                   </td>
@@ -2433,6 +2764,17 @@ export default function ExtraIncomeView({
                     </button>
                   </td>
                 </tr>
+                {hasExpandableLogs && isRowExpanded && (
+                  <tr className="tank-expanded-history-tr">
+                    <td colSpan="9" style={{ padding: '10px 14px 14px 14px', background: 'var(--bg-subtle)' }}>
+                      {renderOrganizedTankLedger(item, split, itemLogs, isFruits, {
+                        collapsible: false,
+                        readOnlyActions: true
+                      })}
+                    </td>
+                  </tr>
+                )}
+                </React.Fragment>
               );
             })}
             {filteredTableItems.length === 0 && (
