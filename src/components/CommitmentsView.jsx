@@ -829,7 +829,7 @@ export default function CommitmentsView({
 
       {/* TABELA DE PARCELAMENTOS E CONTAS FIXAS */}
       <div className="card table-card">
-        <table className="data-table">
+        <table className="data-table responsive-cards-table">
           <thead>
             <tr>
               <th>Compromisso / Descrição</th>
@@ -848,7 +848,7 @@ export default function CommitmentsView({
               const cat = CATEGORIES.find((c) => c.id === item.category) || CATEGORIES[8];
               return (
                 <tr key={item.id}>
-                  <td>
+                  <td className="mobile-card-title-cell">
                     <div className="cell-title-with-icon">
                       <span
                         className="cat-icon-badge"
@@ -865,7 +865,7 @@ export default function CommitmentsView({
                       </div>
                     </div>
                   </td>
-                  <td className="text-center">
+                  <td className="text-center" data-label="Divisão">
                     <span className={`owner-badge ${item.owner}`}>
                       {item.owner === 'joint'
                         ? 'Casal (Casa)'
@@ -874,16 +874,16 @@ export default function CommitmentsView({
                         : couple.partner2Name}
                     </span>
                   </td>
-                  <td className="text-center">
+                  <td className="text-center" data-label="Valor Total">
                     <strong className="font-mono-val">{formatCurrency(item.totalScheduled)}</strong>
                   </td>
-                  <td className="text-center text-emerald">
+                  <td className="text-center text-emerald" data-label="Já Pago">
                     <strong className="font-mono-val">{formatCurrency(item.totalPaid)}</strong>
                   </td>
-                  <td className="text-center text-amber">
+                  <td className="text-center text-amber" data-label="Falta Pagar">
                     <strong className="font-mono-val">{formatCurrency(item.remaining)}</strong>
                   </td>
-                  <td className="text-center">
+                  <td className="text-center" data-label="Cartão / Meio">
                     {item.cardObj ? (
                       <div className="card-badge-wrap">
                         <span
@@ -908,7 +908,7 @@ export default function CommitmentsView({
                       <span className="method-pill">{item.paymentMethod}</span>
                     )}
                   </td>
-                  <td className="text-center">
+                  <td className="text-center" data-label="Última Parcela">
                     {item.isIndefinite ? (
                       <span className="badge-pill badge-emerald" style={{ fontSize: '11.5px' }}>
                         ♾️ Contínua
@@ -917,7 +917,7 @@ export default function CommitmentsView({
                       <strong style={{ fontSize: '13px' }}>{formatDateBR(item.computedEndDate)}</strong>
                     )}
                   </td>
-                  <td className="text-center" style={{ minWidth: '140px' }}>
+                  <td className="text-center" data-label="Progresso">
                     {item.isIndefinite ? (
                       <div style={{ fontSize: '12px', color: 'var(--text-secondary)', fontWeight: 600 }}>
                         Mensal sem fim ({item.paidInstallmentsCount} pagas)
@@ -940,7 +940,7 @@ export default function CommitmentsView({
                       </div>
                     )}
                   </td>
-                  <td className="text-center">
+                  <td className="text-center mobile-card-actions-cell">
                     <div className="row-actions">
                       <button
                         className="icon-btn"

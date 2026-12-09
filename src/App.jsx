@@ -47,6 +47,8 @@ export default function App() {
 
   const [activeRoute, setActiveRoute] = useState('dashboard');
   const [fabOpen, setFabOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [mobileQuickAddOpen, setMobileQuickAddOpen] = useState(false);
   const [toast, setToast] = useState(null);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [isMonthIncomeModalOpen, setIsMonthIncomeModalOpen] = useState(false);
@@ -2582,9 +2584,82 @@ export default function App() {
 
   const selectedCardInModal = state.cards.find((c) => c.id === txForm.cardId);
 
+  const isSecondaryMobileRoute = ['cards', 'couple', 'goals', 'settings'].includes(activeRoute);
+
+  const handleSelectRoute = (routeId) => {
+    setActiveRoute(routeId);
+    setMobileMoreOpen(false);
+    setMobileQuickAddOpen(false);
+    setFabOpen(false);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
   return (
     <div className="app-shell">
-      {/* SIDEBAR ESQUERDA */}
+      {/* BARRA SUPERIOR COMPACTA EXCLUSIVA PARA CELULAR (ANDROID & iOS) */}
+      <header className="mobile-top-header no-print">
+        <div className="mobile-brand" onClick={() => handleSelectRoute('dashboard')}>
+          <div className="mobile-brand-icon">
+            <i className="fa-solid fa-wallet"></i>
+          </div>
+          <strong>FinanPro!</strong>
+        </div>
+
+        <div className="mobile-month-switcher">
+          <button
+            type="button"
+            className="mobile-month-btn"
+            aria-label="Mês anterior"
+            onClick={() => handleNavigateMonth(-1)}
+          >
+            <i className="fa-solid fa-chevron-left"></i>
+          </button>
+          <span className="mobile-month-label">{getMonthLabel(state.selectedMonth)}</span>
+          <button
+            type="button"
+            className="mobile-month-btn"
+            aria-label="Próximo mês"
+            onClick={() => handleNavigateMonth(1)}
+          >
+            <i className="fa-solid fa-chevron-right"></i>
+          </button>
+        </div>
+
+        <div className="mobile-top-actions">
+          {isSupabaseConfigured(supabaseConfig) && (
+            <button
+              type="button"
+              className="mobile-icon-action"
+              title="Sincronizar com a nuvem"
+              onClick={() => handlePullFromCloud()}
+            >
+              <i
+                className={`fa-solid ${
+                  !isOnline
+                    ? 'fa-wifi-slash text-amber'
+                    : cloudSyncStatus === 'syncing'
+                    ? 'fa-arrows-rotate fa-spin'
+                    : cloudSyncStatus === 'error'
+                    ? 'fa-triangle-exclamation text-amber'
+                    : 'fa-cloud-check'
+                }`}
+              ></i>
+            </button>
+          )}
+          <button
+            type="button"
+            className="mobile-icon-action"
+            title="Renda do Casal neste mês"
+            onClick={openMonthIncomeModal}
+          >
+            <i className="fa-solid fa-sack-dollar"></i>
+          </button>
+        </div>
+      </header>
+
+      {/* SIDEBAR ESQUERDA (DESKTOP) */}
       <aside className="sidebar">
         <div className="sidebar-brand">
           <div className="brand-logo-icon">
@@ -2660,9 +2735,10 @@ export default function App() {
                 <button
                   key={f.id}
                   className={`owner-pill ${state.ownerFilter === f.id ? 'active' : ''}`}
-                  onClick={() =>
-                    setState((prev) => ({ ...prev, ownerFilter: f.id }))
-                  }
+                  onClick={() => {
+                    skipNextAutoPushRef.current = true;
+                    setState((prev) => ({ ...prev, ownerFilter: f.id }));
+                  }}
                 >
                   {f.label}
                 </button>
@@ -2914,6 +2990,284 @@ export default function App() {
         </button>
       </div>
 
+      {/* BARRA DE NAVEGAÇÃO INFERIOR ESTILO APP NATIVO (ANDROID & iOS) */}
+      <nav className="mobile-bottom-nav no-print" aria-label="Navegação principal mobile">
+        <button
+          type="button"
+          className={`mobile-nav-item ${activeRoute === 'dashboard' ? 'active' : ''}`}
+          onClick={() => handleSelectRoute('dashboard')}
+        >
+          <i className="fa-solid fa-chart-pie"></i>
+          <span>Início</span>
+        </button>
+
+        <button
+          type="button"
+          className={`mobile-nav-item ${activeRoute === 'transactions' ? 'active' : ''}`}
+          onClick={() => handleSelectRoute('transactions')}
+        >
+          <i className="fa-solid fa-calendar-check"></i>
+          <span>Mês</span>
+        </button>
+
+        <button
+          type="button"
+          className="mobile-nav-center-add"
+          aria-label="Novo lançamento ou ação rápida"
+          onClick={() => {
+            setMobileMoreOpen(false);
+            setMobileQuickAddOpen((prev) => !prev);
+          }}
+        >
+          <span className="mobile-add-circle">
+            <i className={`fa-solid ${mobileQuickAddOpen ? 'fa-xmark' : 'fa-plus'}`}></i>
+          </span>
+          <span className="mobile-add-label">Lançar</span>
+        </button>
+
+        <button
+          type="button"
+          className={`mobile-nav-item ${activeRoute === 'commitments' ? 'active' : ''}`}
+          onClick={() => handleSelectRoute('commitments')}
+        >
+          <i className="fa-solid fa-file-invoice-dollar"></i>
+          <span>Parcelas</span>
+        </button>
+
+        <button
+          type="button"
+          className={`mobile-nav-item ${activeRoute === 'extra-income' ? 'active' : ''}`}
+          onClick={() => handleSelectRoute('extra-income')}
+        >
+          <i className="fa-solid fa-car-side"></i>
+          <span>Extras</span>
+        </button>
+
+        <button
+          type="button"
+          className={`mobile-nav-item ${isSecondaryMobileRoute || mobileMoreOpen ? 'active' : ''}`}
+          onClick={() => {
+            setMobileQuickAddOpen(false);
+            setMobileMoreOpen((prev) => !prev);
+          }}
+        >
+          <i className="fa-solid fa-bars"></i>
+          <span>Mais</span>
+        </button>
+      </nav>
+
+      {/* BOTTOM SHEET MOBILE: AÇÕES RÁPIDAS (+) */}
+      {mobileQuickAddOpen && (
+        <div
+          className="modal-backdrop mobile-sheet-backdrop"
+          onClick={() => setMobileQuickAddOpen(false)}
+        >
+          <div className="mobile-bottom-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="mobile-sheet-handle" />
+            <div className="mobile-sheet-header">
+              <strong>⚡ O que deseja lançar agora?</strong>
+              <button
+                type="button"
+                className="close-btn"
+                onClick={() => setMobileQuickAddOpen(false)}
+              >
+                <i className="fa-solid fa-xmark"></i>
+              </button>
+            </div>
+            <div className="mobile-sheet-grid">
+              <button
+                type="button"
+                className="mobile-sheet-action primary"
+                onClick={() => {
+                  setMobileQuickAddOpen(false);
+                  handleOpenNewTransaction('expense');
+                }}
+              >
+                <i className="fa-solid fa-cart-shopping"></i>
+                <div>
+                  <strong>Novo Gasto do Mês</strong>
+                  <small>Cartão de crédito, PIX ou dinheiro</small>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                className="mobile-sheet-action"
+                onClick={() => {
+                  setMobileQuickAddOpen(false);
+                  handleOpenNewTransaction('income');
+                }}
+              >
+                <i className="fa-solid fa-arrow-trend-up text-emerald"></i>
+                <div>
+                  <strong>Nova Receita / Entrada</strong>
+                  <small>Entrada avulsa no mês</small>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                className="mobile-sheet-action"
+                onClick={() => {
+                  setMobileQuickAddOpen(false);
+                  setActiveRoute('commitments');
+                  setExternalCommitmentModal(true);
+                }}
+              >
+                <i className="fa-solid fa-file-invoice-dollar"></i>
+                <div>
+                  <strong>Compra Parcelada / Conta Fixa</strong>
+                  <small>Parcelar em 2x a 48x ou fixa contínua</small>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                className="mobile-sheet-action"
+                onClick={() => {
+                  setMobileQuickAddOpen(false);
+                  setActiveRoute('extra-income');
+                }}
+              >
+                <i className="fa-solid fa-sack-dollar"></i>
+                <div>
+                  <strong>Renda Extra (Uber, Frutas, TikTok, Aula)</strong>
+                  <small>Abrir tanque, lote Ceasa ou comissão</small>
+                </div>
+              </button>
+
+              {state.cards &&
+                state.cards.slice(0, 2).map((card) => (
+                  <button
+                    key={card.id}
+                    type="button"
+                    className="mobile-sheet-action"
+                    onClick={() => {
+                      setMobileQuickAddOpen(false);
+                      handleOpenNewTransaction('expense', card.id);
+                    }}
+                  >
+                    <i className="fa-solid fa-credit-card" style={{ color: card.color }}></i>
+                    <div>
+                      <strong>Lançar direto no {card.name}</strong>
+                      <small>
+                        {card.owner === 'partner2'
+                          ? state.couple.partner2Name
+                          : state.couple.partner1Name}{' '}
+                        · Vence dia {card.dueDay}
+                      </small>
+                    </div>
+                  </button>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* BOTTOM SHEET MOBILE: MENU "MAIS" (CARTÕES, CASAL, METAS, CONFIGURAÇÕES & UTILIDADES) */}
+      {mobileMoreOpen && (
+        <div
+          className="modal-backdrop mobile-sheet-backdrop"
+          onClick={() => setMobileMoreOpen(false)}
+        >
+          <div className="mobile-bottom-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="mobile-sheet-handle" />
+            <div className="mobile-sheet-header">
+              <strong>Mais Módulos &amp; Ajustes</strong>
+              <button
+                type="button"
+                className="close-btn"
+                onClick={() => setMobileMoreOpen(false)}
+              >
+                <i className="fa-solid fa-xmark"></i>
+              </button>
+            </div>
+
+            <div className="mobile-more-routes-grid">
+              <button
+                type="button"
+                className={`mobile-more-tile ${activeRoute === 'cards' ? 'active' : ''}`}
+                onClick={() => handleSelectRoute('cards')}
+              >
+                <i className="fa-solid fa-credit-card"></i>
+                <strong>Cartões &amp; Faturas</strong>
+                <small>Limites e Reserva CDI</small>
+              </button>
+
+              <button
+                type="button"
+                className={`mobile-more-tile ${activeRoute === 'couple' ? 'active' : ''}`}
+                onClick={() => handleSelectRoute('couple')}
+              >
+                <i className="fa-solid fa-scale-balanced"></i>
+                <strong>Divisão do Casal</strong>
+                <small>Acerto justo do mês</small>
+              </button>
+
+              <button
+                type="button"
+                className={`mobile-more-tile ${activeRoute === 'goals' ? 'active' : ''}`}
+                onClick={() => handleSelectRoute('goals')}
+              >
+                <i className="fa-solid fa-piggy-bank"></i>
+                <strong>Metas &amp; Checklist</strong>
+                <small>Caixinhas e rotina</small>
+              </button>
+
+              <button
+                type="button"
+                className={`mobile-more-tile ${activeRoute === 'settings' ? 'active' : ''}`}
+                onClick={() => handleSelectRoute('settings')}
+              >
+                <i className="fa-solid fa-gear"></i>
+                <strong>Configurações</strong>
+                <small>Temas, nuvem e categorias</small>
+              </button>
+            </div>
+
+            <div className="mobile-more-quick-strip">
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  openMonthIncomeModal();
+                }}
+              >
+                <i className="fa-solid fa-money-bill-wave text-emerald"></i> Renda:{' '}
+                <strong>
+                  {formatCurrency(effectiveIncome.partner1Income + effectiveIncome.partner2Income)}
+                </strong>
+              </button>
+
+              {!pwaEnv.isStandalone && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-soft"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    handleInstallPwa();
+                  }}
+                >
+                  <i className="fa-solid fa-mobile-screen-button"></i> Instalar App
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  handleExportBackup();
+                }}
+              >
+                <i className="fa-solid fa-download"></i> Backup .json
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* MODAL GLOBAL: NOVA OU EDITAR DESPESA / RECEITA AVULSA */}
       {txModal.open && (
         <div
@@ -2924,7 +3278,6 @@ export default function App() {
         >
           <div
             className="modal-box lg"
-            style={{ maxWidth: '760px', width: '94%' }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-header">
@@ -3651,7 +4004,6 @@ export default function App() {
         >
           <div
             className="modal-box lg"
-            style={{ maxWidth: '760px', width: '94%' }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-header">

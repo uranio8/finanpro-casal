@@ -477,7 +477,7 @@ export default function CardsView({
                 </div>
               ) : (
                 <div className="table-responsive">
-                  <table className="data-table">
+                  <table className="data-table responsive-cards-table">
                     <thead>
                       <tr>
                         <th className="text-center">Data da Compra</th>
@@ -498,18 +498,18 @@ export default function CardsView({
                         )
                         .map((t) => (
                         <tr key={t.id}>
-                          <td className="text-center font-mono-val">
+                          <td className="text-center font-mono-val" data-label="Data da Compra">
                             <strong>{formatDateBR(t.purchaseDate || t.dueDate)}</strong>
                           </td>
-                          <td>
+                          <td className="mobile-card-title-cell">
                             <strong>{t.title}</strong>
                           </td>
-                          <td className="text-center">
+                          <td className="text-center" data-label="Parcela">
                             {t.totalInstallments
                               ? `${t.installmentNumber}/${t.totalInstallments}`
                               : 'À vista'}
                           </td>
-                          <td className="text-center">
+                          <td className="text-center" data-label="Divisão">
                             <span className={`owner-badge ${t.owner}`}>
                               {t.owner === 'joint'
                                 ? 'Casa (Casal)'
@@ -518,10 +518,10 @@ export default function CardsView({
                                   : couple.partner2Name}
                             </span>
                           </td>
-                          <td className="text-center">
+                          <td className="text-center mobile-card-highlight-val" data-label="Valor">
                             <strong className="font-mono-val">{formatCurrency(t.amount)}</strong>
                           </td>
-                          <td className="text-center">
+                          <td className="text-center" data-label="Caixinha CDI">
                             <button
                               type="button"
                               className={`btn btn-sm ${t.alreadyFundedInCdi ? 'btn-soft' : 'btn-outline'}`}
@@ -535,7 +535,7 @@ export default function CardsView({
                               {t.alreadyFundedInCdi ? 'Guardado CDI' : 'Separar CDI'}
                             </button>
                           </td>
-                          <td className="text-center">
+                          <td className="text-center" data-label="Status">
                             <span className={`status-tag ${t.status}`}>
                               {t.status === 'paid' ? 'Pago' : 'Pendente'}
                             </span>

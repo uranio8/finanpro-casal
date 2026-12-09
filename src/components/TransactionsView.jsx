@@ -402,7 +402,7 @@ export default function TransactionsView({
 
         {/* LISTAGEM DE LANÇAMENTOS */}
         <div className="table-responsive">
-          <table className="data-table">
+          <table className="data-table responsive-cards-table">
             <thead>
               <tr>
                 <th
@@ -469,7 +469,7 @@ export default function TransactionsView({
 
                 return (
                   <tr key={tx.id}>
-                    <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+                    <td className="text-center" data-label="Data do Gasto" style={{ whiteSpace: 'nowrap' }}>
                       <strong
                         className="font-mono-val"
                         style={{
@@ -479,12 +479,12 @@ export default function TransactionsView({
                         {formatDateBR(effectivePurchaseDate)}
                       </strong>
                     </td>
-                    <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+                    <td className="text-center" data-label="Vencimento" style={{ whiteSpace: 'nowrap' }}>
                       <span className="font-mono-val" style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>
                         {formatDateBR(tx.dueDate)}
                       </span>
                     </td>
-                    <td>
+                    <td className="mobile-card-title-cell">
                       <div className="cell-title-with-icon">
                         <span
                           className="cat-icon-badge"
@@ -507,8 +507,8 @@ export default function TransactionsView({
                         </div>
                       </div>
                     </td>
-                    <td>{cat.name}</td>
-                    <td className="text-center">
+                    <td data-label="Categoria">{cat.name}</td>
+                    <td className="text-center" data-label="Divisão">
                       <span className={`owner-badge ${tx.owner}`}>
                         {tx.owner === 'joint'
                           ? 'Conjunto (Casa)'
@@ -517,7 +517,7 @@ export default function TransactionsView({
                           : couple.partner2Name}
                       </span>
                     </td>
-                    <td className="text-center">
+                    <td className="text-center" data-label="Cartão / Meio">
                       {cardObj ? (
                         <span
                           className="method-pill"
@@ -559,7 +559,7 @@ export default function TransactionsView({
                         </button>
                       )}
                     </td>
-                    <td className="text-center">
+                    <td className="text-center mobile-card-highlight-val" data-label="Valor">
                       <strong
                         className={`font-mono-val ${
                           tx.type === 'income' ? 'text-emerald' : ''
@@ -569,7 +569,7 @@ export default function TransactionsView({
                         {formatCurrency(tx.amount)}
                       </strong>
                     </td>
-                    <td className="text-center">
+                    <td className="text-center" data-label="Status">
                       <button
                         className={`status-toggle-btn ${tx.status}`}
                         title="Clique para alternar entre Pago e Pendente"
@@ -592,7 +592,7 @@ export default function TransactionsView({
                           : 'Pendente'}
                       </button>
                     </td>
-                    <td className="text-center">
+                    <td className="text-center mobile-card-actions-cell">
                       <div className="row-actions">
                         {tx.status === 'pending' && tx.type === 'expense' && (
                           <button

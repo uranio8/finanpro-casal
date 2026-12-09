@@ -1590,15 +1590,9 @@ export default function ExtraIncomeView({
             )}
 
             <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns:
-                  isFruits && quickBatchAction.kind === 'earning'
-                    ? '125px 1fr 110px 125px auto'
-                    : '135px 1fr 130px auto',
-                gap: '8px',
-                alignItems: 'end'
-              }}
+              className={`quick-batch-form-grid ${
+                isFruits && quickBatchAction.kind === 'earning' ? 'with-qty' : ''
+              }`}
             >
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label htmlFor={`qlog-date-${batch.id}`} style={{ fontSize: '11px' }}>
@@ -2548,7 +2542,7 @@ export default function ExtraIncomeView({
           </div>
         </div>
 
-        <table className="data-table">
+        <table className="data-table responsive-cards-table">
           <thead>
             <tr>
               <th className="text-center">Data &amp; Semana</th>
@@ -2612,7 +2606,7 @@ export default function ExtraIncomeView({
               return (
                 <React.Fragment key={item.id}>
                 <tr>
-                  <td className="text-center">
+                  <td className="text-center" data-label="Data & Semana">
                     <div>
                       <strong className="font-mono-val">{formatDateBR(item.date)}</strong>
                       <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
@@ -2620,7 +2614,7 @@ export default function ExtraIncomeView({
                       </div>
                     </div>
                   </td>
-                  <td>
+                  <td className="mobile-card-title-cell">
                     <div className="cell-title-with-icon">
                       <span
                         className="cat-icon-badge"
@@ -2671,7 +2665,7 @@ export default function ExtraIncomeView({
                       </div>
                     </div>
                   </td>
-                  <td>
+                  <td data-label="Origem / Plataforma">
                     <strong>
                       {isFruits
                         ? '🍓 Frutas (Spread)'
@@ -2682,7 +2676,7 @@ export default function ExtraIncomeView({
                         : item.studentOrClient || '-'}
                     </strong>
                   </td>
-                  <td className="text-center">
+                  <td className="text-center" data-label="Bruto vs. Custos">
                     <div style={{ fontSize: '12px' }}>
                       <div className="text-emerald font-mono-val">
                         +{formatCurrency(split.rawGross)}
@@ -2694,7 +2688,7 @@ export default function ExtraIncomeView({
                       )}
                     </div>
                   </td>
-                  <td className="text-center">
+                  <td className="text-center mobile-card-highlight-val" data-label="Lucro Livre">
                     <strong
                       className={`font-mono-val ${
                         split.lucroLivreSigned < 0 ? 'text-amber' : 'text-emerald'
@@ -2703,7 +2697,7 @@ export default function ExtraIncomeView({
                       {formatCurrency(split.lucroLivreSigned)}
                     </strong>
                   </td>
-                  <td className="text-center">
+                  <td className="text-center" data-label="Primícias & Reservas">
                     {split.lucroLivre <= 0 ? (
                       <span style={{ color: 'var(--text-muted)', fontSize: '11.5px' }}>
                         Em apuração
@@ -2725,8 +2719,8 @@ export default function ExtraIncomeView({
                       <span style={{ color: 'var(--text-muted)', fontSize: '12px' }}>Isento</span>
                     )}
                   </td>
-                  <td className="text-center">{renderOwnerBadge(item.owner)}</td>
-                  <td className="text-center">
+                  <td className="text-center" data-label="De Quem">{renderOwnerBadge(item.owner)}</td>
+                  <td className="text-center" data-label="Status">
                     <button
                       className={`status-toggle-btn ${
                         item.status === 'received' ? 'paid' : 'pending'
@@ -2746,7 +2740,7 @@ export default function ExtraIncomeView({
                         : 'Pendente'}
                     </button>
                   </td>
-                  <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+                  <td className="text-center mobile-card-actions-cell" style={{ whiteSpace: 'nowrap' }}>
                     <button
                       className="icon-btn"
                       title="Editar"
@@ -2795,7 +2789,6 @@ export default function ExtraIncomeView({
         <div className="modal-backdrop" onClick={() => setIsModalOpen(false)}>
           <div
             className="modal-box lg"
-            style={{ maxWidth: '660px', width: '95%' }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-header">
@@ -2972,19 +2965,7 @@ export default function ExtraIncomeView({
                         overflow: 'hidden'
                       }}
                     >
-                      <div
-                        style={{
-                          display: 'grid',
-                          gridTemplateColumns: '1.35fr 74px 82px 1fr 1fr 34px',
-                          gap: '6px',
-                          padding: '7px 10px',
-                          background: 'var(--bg-subtle)',
-                          borderBottom: '1px solid var(--border-color)',
-                          fontSize: '11px',
-                          fontWeight: 700,
-                          color: 'var(--text-secondary)'
-                        }}
-                      >
+                      <div className="ceasa-fruit-modal-head">
                         <span>Fruta ({(form.fruitItems || []).length}) *</span>
                         <span>Qtd *</span>
                         <span>Tipo</span>
@@ -3020,12 +3001,7 @@ export default function ExtraIncomeView({
                           return (
                             <div
                               key={row.id || idx}
-                              style={{
-                                display: 'grid',
-                                gridTemplateColumns: '1.35fr 74px 82px 1fr 1fr 34px',
-                                gap: '6px',
-                                alignItems: 'start'
-                              }}
+                              className="ceasa-fruit-modal-row"
                             >
                               <div>
                                 <input
