@@ -9,7 +9,8 @@ import {
   getMonthlyCdiReserveSummary,
   computeTankMonthSplit,
   syncMonthIncomeAndTitheTransactions,
-  computeAnnualCashFlow
+  computeAnnualCashFlow,
+  simulatePurchaseImpact
 } from './formatters';
 
 describe('formatCurrencyInput & parseCurrencyInput', () => {
@@ -588,6 +589,132 @@ describe('syncMonthIncomeAndTitheTransactions', () => {
     const cashFlow2027 = computeAnnualCashFlow(state, '2027', 'all');
     expect(cashFlow2027.activeMonthsCount).toBe(12);
     expect(cashFlow2027.values[0].sum).toBeGreaterThanOrEqual(450);
+  });
+});
+
+describe('simulatePurchaseImpact & reliefMilestones', () => {
+  const baseState = {
+    selectedMonth: '2026-11',
+    ownerFilter: 'all',
+    couple: {
+      partner1Name: 'Wesley',
+      partner2Name: 'Beatriz',
+      partner1Income: 6500,
+      partner2Income: 5500,
+      titheEnabled: false,
+      monthlySavingsTarget: 2500
+    },
+    cards: [
+      {
+        id: 'card-inter',
+        name: 'Inter Platinum',
+        owner: 'partner1',
+        limit: 5000,
+        closingDay: 8,
+        dueDay: 15
+      }
+    ],
+    commitments: [
+      {
+        id: 'comm-fridge',
+        title: 'Geladeira',
+        type: 'installment',
+        totalAmount: 1800,
+        monthlyAmount: 600,
+        installmentsCount: 3,
+        startDate: '2026-10-15',
+        endDate: '2026-12-15',
+        owner: 'joint',
+        active: true
+      }
+    ],
+    transactions: [
+      {
+        id: 'tx-1',
+        commitmentId: 'comm-fridge',
+        title: 'Geladeira',
+        type: 'expense',
+        amount: 600,
+        dueDate: '2026-10-15',
+        status: 'paid',
+        owner: 'joint',
+        cardId: 'card-inter',
+        installmentNumber: 1,
+        totalInstallments: 3
+      },
+      {
+        id: 'tx-2',
+        commitmentId: 'comm-fridge',
+        title: 'Geladeira',
+        type: 'expense',
+        amount: 600,
+        dueDate: '2026-11-15',
+        status: 'pending',
+        owner: 'joint',
+        cardId: 'card-inter',
+        installmentNumber: 2,
+        totalInstallments: 3
+      },
+      {
+        id: 'tx-3',
+        commitmentId: 'comm-fridge',
+        title: 'Geladeira',
+        type: 'expense',
+        amount: 600,
+        dueDate: '2026-12-15',
+        status: 'pending',
+        owner: 'joint',
+        cardId: 'card-inter',
+        installmentNumber: 3,
+        totalInstallments: 3
+      }
+    ]
+  };
+
+  it('computes projectedFreeBalance and reliefMilestones in computeAnnualCashFlow', () => {
+    const flow2026 = computeAnnualCashFlow(baseState, '2026', 'all');
+    const dec = flow2026.values.find((v) => v.ym === '2026-12');
+    expect(dec.projectedIncome).toBe(12000);
+    expect(dec.projectedFreeBalance).toBe(11400);
+    expect(flow2026.reliefMilestones).toHaveLength(1);
+    expect(flow2026.reliefMilestones[0]).toMatchObject({
+      endingYm: '2026-12',
+      reliefStartsYm: '2027-01',
+      monthlyRelief: 600
+    });
+  });
+
+  it('guarantees exact cent sum, zeros orphan downPayment when unchecked, and detects card limit overflow', () => {
+    const simOrphanCheck = simulatePurchaseImpact(baseState, {
+      amount: 1000,
+      valueMode: 'total',
+      installmentsCount: 3,
+      hasDownPayment: false,
+      downPayment: 400, // deve ser ignorado (Regra de Ouro #1: Proibição de Entrada Órfã)
+      paymentMethod: 'Cartão de Crédito',
+      cardId: 'card-inter',
+      purchaseDate: '2026-11-05'
+    });
+
+    expect(simOrphanCheck.effectiveDownPayment).toBe(0);
+    expect(simOrphanCheck.scheduleSum).toBe(1000);
+    expect(simOrphanCheck.schedule.map((s) => s.amount)).toEqual([333.33, 333.33, 333.34]);
+    expect(simOrphanCheck.verdict).toBe('comfortable');
+    // Limite Inter = 5000, já bloqueado = 1200 (tx-2 + tx-3), nova compra = 1000 -> livre 2800
+    expect(simOrphanCheck.cardImpact.afterAvailableLimit).toBe(2800);
+
+    // Simular compra que estoura o limite do cartão (disponível atual = 3800)
+    const simExceed = simulatePurchaseImpact(baseState, {
+      amount: 4500,
+      valueMode: 'total',
+      installmentsCount: 5,
+      hasDownPayment: false,
+      paymentMethod: 'Cartão de Crédito',
+      cardId: 'card-inter',
+      purchaseDate: '2026-11-05'
+    });
+    expect(simExceed.cardImpact.exceedsLimit).toBe(true);
+    expect(simExceed.verdict).toBe('negative');
   });
 });
 

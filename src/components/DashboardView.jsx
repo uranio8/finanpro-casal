@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, Suspense, lazy } from 'react';
 import {
   Chart as ChartJS,
   ArcElement,
@@ -6,7 +6,11 @@ import {
   Legend,
   CategoryScale,
   LinearScale,
-  BarElement
+  BarElement,
+  BarController,
+  LineElement,
+  LineController,
+  PointElement
 } from 'chart.js';
 import { Doughnut, Bar } from 'react-chartjs-2';
 import {
@@ -19,11 +23,23 @@ import {
   getMonthlyCdiReserveSummary,
   getCategories,
   isAutoSalaryTransaction,
-  isAutoTitheOrDonationTransaction,
   computeAnnualCashFlow
 } from '../utils/formatters';
 
-ChartJS.register(ArcElement, Tooltip, Legend, CategoryScale, LinearScale, BarElement);
+const BudgetSimulatorModal = lazy(() => import('./BudgetSimulatorModal'));
+
+ChartJS.register(
+  ArcElement,
+  Tooltip,
+  Legend,
+  CategoryScale,
+  LinearScale,
+  BarElement,
+  BarController,
+  LineElement,
+  LineController,
+  PointElement
+);
 
 export default function DashboardView({
   state,
@@ -32,10 +48,13 @@ export default function DashboardView({
   onQuickPayTransaction,
   onOpenCommitmentModal,
   onOpenMonthIncomeModal,
-  onOpenReportModal
+  onOpenReportModal,
+  onCreateSimulatedPurchase
 }) {
   const [cashFlowYear, setCashFlowYear] = useState(state.selectedMonth.split('-')[0] || '2026');
   const [cashFlowFilter, setCashFlowFilter] = useState('all'); // 'all' | 'paid' | 'pending'
+  const [showFreeBalanceLine, setShowFreeBalanceLine] = useState(true);
+  const [isSimulatorOpen, setIsSimulatorOpen] = useState(false);
 
   const {
     couple,
@@ -75,17 +94,6 @@ export default function DashboardView({
     });
   }, [transactions, ownerFilter]);
 
-  // Extra incomes in selectedMonth
-  const monthExtraIncomes = useMemo(() => {
-    return extraIncomes.filter((item) => {
-      if (!item.date || !item.date.startsWith(selectedMonth)) return false;
-      if (ownerFilter === 'partner1' && item.owner !== 'partner1') return false;
-      if (ownerFilter === 'partner2' && item.owner !== 'partner2') return false;
-      if (ownerFilter === 'joint' && item.owner !== 'joint') return false;
-      return true;
-    });
-  }, [extraIncomes, selectedMonth, ownerFilter]);
-
   const extraNetSummary = useMemo(
     () => getMonthlyExtraNetSummary(state, selectedMonth, ownerFilter),
     [state, selectedMonth, ownerFilter]
@@ -98,11 +106,6 @@ export default function DashboardView({
   const monthTransactions = useMemo(() => {
     return filteredTransactions.filter((tx) => tx.dueDate && tx.dueDate.startsWith(selectedMonth));
   }, [filteredTransactions, selectedMonth]);
-
-  const monthIncomes = useMemo(
-    () => monthTransactions.filter((tx) => tx.type === 'income'),
-    [monthTransactions]
-  );
 
   const monthExpenses = useMemo(
     () => monthTransactions.filter((tx) => tx.type === 'expense'),
@@ -167,7 +170,7 @@ export default function DashboardView({
       totalOffering: p1Offering + p2Offering,
       grandTotal: p1Tithe + p1Offering + p2Tithe + p2Offering + donation
     };
-  }, [couple, extraIncomes, selectedMonth, effectiveMonthIncome]);
+  }, [couple, extraIncomes, selectedMonth, effectiveMonthIncome, state]);
 
   const totalExpense = useMemo(
     () => monthExpenses.reduce((acc, t) => acc + Number(t.amount || 0), 0),
@@ -234,7 +237,7 @@ export default function DashboardView({
         pct
       };
     }).sort((a, b) => b.spent - a.spent);
-  }, [monthExpenses, categoryBudgets, totalExpense]);
+  }, [CATEGORIES, monthExpenses, categoryBudgets, totalExpense]);
 
   const activeCategories = categoryBreakdown.filter((c) => c.spent > 0);
 
@@ -264,26 +267,50 @@ export default function DashboardView({
     ]
   };
 
-  // Monthly Cash Flow (inclui projeção de Contas Fixas Contínuas nos meses futuros)
+  // Monthly Cash Flow (inclui projeção de Contas Fixas Contínuas, Saldo Livre e Alívios de Caixa)
   const monthlyCashFlow = useMemo(
     () => computeAnnualCashFlow(state, cashFlowYear, cashFlowFilter),
     [state, cashFlowYear, cashFlowFilter]
   );
 
-  const cashFlowChartData = {
-    labels: monthlyCashFlow.months,
-    datasets: [
+  const cashFlowChartData = useMemo(() => {
+    const datasets = [
       {
-        label: 'Desembolso Mensal (R$)',
+        type: 'bar',
+        label: 'Despesas Comprometidas (R$)',
         data: monthlyCashFlow.values.map((v) => v.sum),
         backgroundColor: monthlyCashFlow.values.map((v) =>
           v.ym === selectedMonth ? '#059669' : '#94a3b8'
         ),
         borderRadius: 8,
-        maxBarThickness: 38
+        maxBarThickness: 38,
+        order: 2
       }
-    ]
-  };
+    ];
+
+    if (showFreeBalanceLine && cashFlowFilter === 'all') {
+      datasets.push({
+        type: 'line',
+        label: 'Saldo Livre Previsto (R$)',
+        data: monthlyCashFlow.values.map((v) => v.projectedFreeBalance),
+        borderColor: '#10b981',
+        backgroundColor: 'rgba(16, 185, 129, 0.16)',
+        borderWidth: 2.5,
+        pointRadius: 4,
+        pointHoverRadius: 6,
+        pointBackgroundColor: monthlyCashFlow.values.map((v) =>
+          v.projectedFreeBalance < 0 ? '#ef4444' : '#10b981'
+        ),
+        tension: 0.3,
+        order: 1
+      });
+    }
+
+    return {
+      labels: monthlyCashFlow.months,
+      datasets
+    };
+  }, [monthlyCashFlow, selectedMonth, showFreeBalanceLine, cashFlowFilter]);
 
   const totalBudgetCeiling = Object.values(categoryBudgets).reduce(
     (acc, v) => acc + Number(v || 0),
@@ -300,7 +327,7 @@ export default function DashboardView({
   return (
     <div className="view-container">
       {/* HERO HEADER */}
-      <div className="hero-banner card">
+      <div className="hero-banner card flex-between wrap" style={{ gap: '12px' }}>
         <div className="hero-left">
           <div className="couple-avatar">
             <i className="fa-solid fa-heart-circle-check"></i>
@@ -324,6 +351,15 @@ export default function DashboardView({
             </div>
           </div>
         </div>
+
+        <button
+          type="button"
+          className="btn btn-soft"
+          onClick={() => setIsSimulatorOpen(true)}
+          title="Simule uma compra à vista ou parcelada antes de gastar"
+        >
+          <i className="fa-solid fa-calculator text-emerald"></i> Cabe no Orçamento?
+        </button>
       </div>
 
       {/* PAINEL COMPACTO DE FIDELIDADE: DÍZIMO (10%) & OFERTAS DO CASAL */}
@@ -399,7 +435,7 @@ export default function DashboardView({
         </div>
       </div>
 
-      {/* 6 CARDS DE INDICADORES CHAVE (KPIs) */}
+      {/* CARDS DE INDICADORES CHAVE (KPIs) */}
       <div className="kpi-grid">
         <div className="kpi-card card">
           <div className="kpi-icon emerald">
@@ -585,18 +621,18 @@ export default function DashboardView({
         </div>
       </div>
 
-      {/* FLUXO DE CAIXA — DESEMBOLSOS POR MÊS */}
+      {/* FLUXO DE CAIXA — DESEMBOLSOS, SALDO LIVRE & ALÍVIO DE CAIXA */}
       <div className="card">
-        <div className="card-header flex-between wrap">
+        <div className="card-header flex-between wrap" style={{ gap: '10px' }}>
           <div>
             <h3>
-              <i className="fa-solid fa-chart-column"></i> Fluxo de Caixa – Contas &amp; Parcelas por Mês ({cashFlowYear})
+              <i className="fa-solid fa-chart-column"></i> Fluxo de Caixa &amp; Alívio Futuro ({cashFlowYear})
             </h3>
             <p className="card-subtitle">
-              Visualize o impacto das compras parceladas e contas fixas ao longo do ano
+              Acompanhe o desembolso mensal, a sobra livre prevista e quando os parcelamentos terminam
             </p>
           </div>
-          <div className="filter-pills">
+          <div className="filter-pills" style={{ flexWrap: 'wrap' }}>
             {availableYears.map((yr) => (
               <button
                 key={yr}
@@ -620,6 +656,23 @@ export default function DashboardView({
                 {f.label}
               </button>
             ))}
+            {cashFlowFilter === 'all' && (
+              <button
+                type="button"
+                className={`pill-btn ${showFreeBalanceLine ? 'active' : ''}`}
+                onClick={() => setShowFreeBalanceLine((prev) => !prev)}
+                title="Exibir ou ocultar a linha de Saldo Livre Previsto sobre as barras"
+              >
+                <i className="fa-solid fa-chart-line"></i> Linha de Saldo Livre
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm btn-soft"
+              onClick={() => setIsSimulatorOpen(true)}
+            >
+              <i className="fa-solid fa-calculator text-emerald"></i> Simular Compra
+            </button>
           </div>
         </div>
 
@@ -649,7 +702,12 @@ export default function DashboardView({
             options={{
               responsive: true,
               maintainAspectRatio: false,
-              plugins: { legend: { display: false } },
+              plugins: {
+                legend: {
+                  display: showFreeBalanceLine && cashFlowFilter === 'all',
+                  position: 'top'
+                }
+              },
               scales: {
                 y: {
                   beginAtZero: true,
@@ -661,6 +719,28 @@ export default function DashboardView({
             }}
           />
         </div>
+
+        {/* MARCOS DE ALÍVIO DE CAIXA NO ANO */}
+        {monthlyCashFlow.reliefMilestones && monthlyCashFlow.reliefMilestones.length > 0 && (
+          <div className="cash-relief-strip">
+            <div className="cash-relief-header">
+              <i className="fa-solid fa-seedling text-emerald"></i>
+              <strong>Marcos de Alívio de Caixa em {cashFlowYear}:</strong>
+              <small>quanto sobrará a mais por mês conforme parcelamentos forem acabando</small>
+            </div>
+            <div className="cash-relief-pills">
+              {monthlyCashFlow.reliefMilestones.map((m) => (
+                <div key={m.endingYm} className="cash-relief-pill">
+                  <span className="relief-month-tag">Fim em {m.endingMonthLabel}</span>
+                  <strong className="text-emerald">+{formatCurrency(m.monthlyRelief)}/mês</strong>
+                  <small>
+                    {m.commitments.map((c) => c.title).join(', ')} (livre em {m.reliefStartsLabel})
+                  </small>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* TETOS ORÇAMENTÁRIOS POR CATEGORIA */}
@@ -841,6 +921,16 @@ export default function DashboardView({
           )}
         </div>
       </div>
+
+      {isSimulatorOpen && (
+        <Suspense fallback={null}>
+          <BudgetSimulatorModal
+            state={state}
+            onConfirmPurchase={onCreateSimulatedPurchase}
+            onClose={() => setIsSimulatorOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -1,0 +1,311 @@
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { INITIAL_STATE } from '../data/initialState';
+import { syncMonthIncomeAndTitheTransactions } from '../utils/formatters';
+import { sanitizeAndRepairCommitmentsState } from '../utils/stateMigration';
+import {
+  getSupabaseConfig,
+  saveSupabaseConfig,
+  isSupabaseConfigured,
+  pushStateToSupabase,
+  pullStateFromSupabase,
+  checkRemoteUpdatedAt,
+  mergeCloudAndLocalState
+} from '../utils/supabaseSync';
+
+export function useSupabaseCloudSync({
+  state,
+  setState,
+  storageKey,
+  isBusyEditing = false,
+  showToast
+}) {
+  const [supabaseConfig, setSupabaseConfig] = useState(() => getSupabaseConfig());
+  const [cloudSyncStatus, setCloudSyncStatus] = useState('idle'); // 'idle' | 'syncing' | 'synced' | 'error'
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+
+  const skipNextAutoPushRef = useRef(false);
+  const hasMountedRef = useRef(false);
+  const lastSyncedAtRef = useRef(supabaseConfig?.lastSyncAt || null);
+  const isPushPendingRef = useRef(false);
+  const hasPendingOfflineChangesRef = useRef(false);
+
+  const applyRemoteCloudMerge = useCallback(
+    (remotePayload) => {
+      if (!remotePayload || typeof remotePayload !== 'object') return;
+      const mapCardId = (cid) => {
+        if (!cid) return '';
+        if (cid === 'card-2') return 'card-inter';
+        if (cid === 'card-1' || cid === 'card-3') return 'card-nubank';
+        return cid;
+      };
+      setState((prev) => {
+        const mergedRaw = mergeCloudAndLocalState(prev, remotePayload);
+        const repaired = sanitizeAndRepairCommitmentsState({
+          ...INITIAL_STATE,
+          ...mergedRaw,
+          version: mergedRaw.version || '2.0.0',
+          cards: Array.isArray(mergedRaw.cards) ? mergedRaw.cards : INITIAL_STATE.cards,
+          transactions: Array.isArray(mergedRaw.transactions)
+            ? mergedRaw.transactions.map((t) => ({ ...t, cardId: mapCardId(t.cardId) }))
+            : INITIAL_STATE.transactions,
+          commitments: Array.isArray(mergedRaw.commitments)
+            ? mergedRaw.commitments.map((c) => ({ ...c, cardId: mapCardId(c.cardId) }))
+            : INITIAL_STATE.commitments,
+          couple: {
+            ...INITIAL_STATE.couple,
+            ...(mergedRaw.couple || {})
+          }
+        });
+        return {
+          ...repaired,
+          transactions: syncMonthIncomeAndTitheTransactions(
+            repaired,
+            repaired.selectedMonth || prev.selectedMonth || '2026-11'
+          )
+        };
+      });
+    },
+    [setState]
+  );
+
+  // Auto-pull inicial do Supabase
+  useEffect(() => {
+    if (!isSupabaseConfigured(supabaseConfig) || !supabaseConfig.autoSync) return;
+    let cancelled = false;
+    (async () => {
+      setCloudSyncStatus('syncing');
+      const res = await pullStateFromSupabase(supabaseConfig);
+      if (cancelled) return;
+      if (res.ok && res.payload) {
+        skipNextAutoPushRef.current = true;
+        lastSyncedAtRef.current = res.updatedAt || new Date().toISOString();
+        applyRemoteCloudMerge(res.payload);
+        setCloudSyncStatus('synced');
+        setSupabaseConfig(getSupabaseConfig());
+      } else if (res.ok && res.empty) {
+        setCloudSyncStatus('idle');
+      } else {
+        setCloudSyncStatus('error');
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Persistência em localStorage, tema no body e auto-push com debounce
+  useEffect(() => {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(state));
+    } catch (e) {
+      console.error('Erro ao salvar localStorage:', e);
+    }
+    if (typeof document !== 'undefined') {
+      document.body.className = state.couple?.theme || 'theme-emerald';
+    }
+
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      return;
+    }
+
+    if (skipNextAutoPushRef.current) {
+      skipNextAutoPushRef.current = false;
+      return;
+    }
+
+    if (isSupabaseConfigured(supabaseConfig) && supabaseConfig.autoSync) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        hasPendingOfflineChangesRef.current = true;
+        return;
+      }
+      setCloudSyncStatus('syncing');
+      isPushPendingRef.current = true;
+      const timer = setTimeout(async () => {
+        let stateToPush = state;
+        const meta = await checkRemoteUpdatedAt(supabaseConfig);
+        const remoteMs = meta.ok && meta.updatedAt ? new Date(meta.updatedAt).getTime() : 0;
+        const localMs = lastSyncedAtRef.current ? new Date(lastSyncedAtRef.current).getTime() : 0;
+
+        if (remoteMs > localMs) {
+          const remoteRes = await pullStateFromSupabase(supabaseConfig);
+          if (remoteRes.ok && remoteRes.payload) {
+            stateToPush = mergeCloudAndLocalState(state, remoteRes.payload);
+            skipNextAutoPushRef.current = true;
+            applyRemoteCloudMerge(remoteRes.payload);
+          }
+        }
+
+        const res = await pushStateToSupabase(stateToPush, supabaseConfig);
+        isPushPendingRef.current = false;
+        if (res.ok) {
+          hasPendingOfflineChangesRef.current = false;
+          lastSyncedAtRef.current = res.syncedAt || new Date().toISOString();
+          setCloudSyncStatus('synced');
+          setSupabaseConfig((prev) => ({ ...prev, lastSyncAt: res.syncedAt }));
+        } else {
+          hasPendingOfflineChangesRef.current = true;
+          setCloudSyncStatus('error');
+        }
+      }, 1400);
+      return () => {
+        isPushPendingRef.current = false;
+        clearTimeout(timer);
+      };
+    }
+  }, [state, storageKey, supabaseConfig, applyRemoteCloudMerge]);
+
+  // Background pull quando a aba fica visível e a cada 8s em repouso
+  useEffect(() => {
+    if (!isSupabaseConfigured(supabaseConfig) || !supabaseConfig.autoSync) return;
+    let checking = false;
+
+    const checkAndPullIfNewer = async () => {
+      if (checking || isPushPendingRef.current) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (isBusyEditing) return;
+
+      checking = true;
+      try {
+        const meta = await checkRemoteUpdatedAt(supabaseConfig);
+        if (!meta.ok || meta.empty || !meta.updatedAt) return;
+
+        const remoteMs = new Date(meta.updatedAt).getTime();
+        const localMs = lastSyncedAtRef.current ? new Date(lastSyncedAtRef.current).getTime() : 0;
+        if (remoteMs > localMs) {
+          setCloudSyncStatus('syncing');
+          const res = await pullStateFromSupabase(supabaseConfig);
+          if (res.ok && res.payload && !isPushPendingRef.current) {
+            skipNextAutoPushRef.current = true;
+            lastSyncedAtRef.current = res.updatedAt || meta.updatedAt;
+            applyRemoteCloudMerge(res.payload);
+            setCloudSyncStatus('synced');
+            setSupabaseConfig(getSupabaseConfig());
+          }
+        }
+      } finally {
+        checking = false;
+      }
+    };
+
+    const onFocusOrVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        checkAndPullIfNewer();
+      }
+    };
+
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    const intervalId = setInterval(checkAndPullIfNewer, 8000);
+
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      clearInterval(intervalId);
+    };
+  }, [
+    supabaseConfig,
+    isBusyEditing,
+    applyRemoteCloudMerge
+  ]);
+
+  // Monitoramento de reconexão offline -> online
+  useEffect(() => {
+    const onOffline = () => setIsOnline(false);
+    const onOnline = async () => {
+      setIsOnline(true);
+      if (
+        isSupabaseConfigured(supabaseConfig) &&
+        supabaseConfig.autoSync &&
+        hasPendingOfflineChangesRef.current
+      ) {
+        setCloudSyncStatus('syncing');
+        const remote = await pullStateFromSupabase(supabaseConfig);
+        const stateToPush =
+          remote.ok && remote.payload ? mergeCloudAndLocalState(state, remote.payload) : state;
+        const pushed = await pushStateToSupabase(stateToPush, supabaseConfig);
+        if (pushed.ok) {
+          hasPendingOfflineChangesRef.current = false;
+          lastSyncedAtRef.current = pushed.syncedAt || new Date().toISOString();
+          skipNextAutoPushRef.current = true;
+          setState(stateToPush);
+          setCloudSyncStatus('synced');
+          if (showToast) showToast('Conexão restaurada! Alterações offline sincronizadas. ☁️');
+        } else {
+          setCloudSyncStatus('error');
+        }
+      }
+    };
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [state, supabaseConfig, setState, showToast]);
+
+  const handleSaveSupabaseConfig = (newCfg) => {
+    const saved = saveSupabaseConfig(newCfg);
+    setSupabaseConfig(saved);
+    if (showToast) showToast('Configuração de nuvem (Supabase) salva!');
+  };
+
+  const handlePushToCloud = async (customCfg) => {
+    const cfgToUse = customCfg || supabaseConfig;
+    if (!isSupabaseConfigured(cfgToUse)) {
+      if (showToast) showToast('Preencha a URL, Anon Key e Código do Casal primeiro.');
+      return { ok: false };
+    }
+    setCloudSyncStatus('syncing');
+    const res = await pushStateToSupabase(state, cfgToUse);
+    if (res.ok) {
+      lastSyncedAtRef.current = res.syncedAt || new Date().toISOString();
+      setCloudSyncStatus('synced');
+      setSupabaseConfig(getSupabaseConfig());
+      if (showToast) showToast('Dados sincronizados na nuvem com sucesso! ☁️✨');
+    } else {
+      setCloudSyncStatus('error');
+      if (showToast) showToast('Falha ao enviar para o Supabase. Verifique a tabela e chaves.');
+    }
+    return res;
+  };
+
+  const handlePullFromCloud = async (customCfg) => {
+    const cfgToUse = customCfg || supabaseConfig;
+    if (!isSupabaseConfigured(cfgToUse)) {
+      if (showToast) showToast('Preencha a URL, Anon Key e Código do Casal primeiro.');
+      return { ok: false };
+    }
+    setCloudSyncStatus('syncing');
+    const res = await pullStateFromSupabase(cfgToUse);
+    if (res.ok && res.payload) {
+      skipNextAutoPushRef.current = true;
+      lastSyncedAtRef.current = res.updatedAt || new Date().toISOString();
+      applyRemoteCloudMerge(res.payload);
+      setCloudSyncStatus('synced');
+      setSupabaseConfig(getSupabaseConfig());
+      if (showToast) showToast('Dados sincronizados e mesclados a partir da nuvem! 📲☁️');
+    } else if (res.ok && res.empty) {
+      setCloudSyncStatus('idle');
+      if (showToast) showToast('Nenhum dado encontrado para este Código do Casal ainda. Envie primeiro!');
+    } else {
+      setCloudSyncStatus('error');
+      if (showToast) showToast('Erro ao buscar dados da nuvem.');
+    }
+    return res;
+  };
+
+  return {
+    supabaseConfig,
+    cloudSyncStatus,
+    isOnline,
+    skipNextAutoPushRef,
+    isSupabaseConfigured: isSupabaseConfigured(supabaseConfig),
+    handleSaveSupabaseConfig,
+    handlePushToCloud,
+    handlePullFromCloud
+  };
+}

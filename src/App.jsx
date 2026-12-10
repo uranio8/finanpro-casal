@@ -1,8 +1,7 @@
-import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
-import { INITIAL_STATE, CATEGORIES, INCOME_CATEGORIES } from './data/initialState';
+import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
+import { INITIAL_STATE } from './data/initialState';
 import {
   formatCurrency,
-  formatDateBR,
   getMonthLabel,
   shiftYearMonth,
   addMonthsToDate,
@@ -15,22 +14,22 @@ import {
   isAutoSalaryTransaction,
   syncMonthIncomeAndTitheTransactions
 } from './utils/formatters';
-import CurrencyInput from './components/CurrencyInput';
-import {
-  getSupabaseConfig,
-  saveSupabaseConfig,
-  isSupabaseConfigured,
-  pushStateToSupabase,
-  pullStateFromSupabase,
-  checkRemoteUpdatedAt,
-  mergeCloudAndLocalState
-} from './utils/supabaseSync';
 import {
   loadInitialFinanceState,
   sanitizeAndRepairCommitmentsState
 } from './utils/stateMigration';
+import {
+  loadSnapshots,
+  recordSnapshot,
+  getSnapshotById,
+  deleteSnapshotById
+} from './utils/snapshotHistory';
+import { useSupabaseCloudSync } from './hooks/useSupabaseCloudSync';
 import DashboardView from './components/DashboardView';
 import TransactionsView from './components/TransactionsView';
+import TransactionModal from './components/TransactionModal';
+import MonthIncomeModal from './components/MonthIncomeModal';
+import PwaGuideModal from './components/PwaGuideModal';
 
 const CommitmentsView = lazy(() => import('./components/CommitmentsView'));
 const ExtraIncomeView = lazy(() => import('./components/ExtraIncomeView'));
@@ -39,48 +38,84 @@ const GoalsAndChecklistView = lazy(() => import('./components/GoalsAndChecklistV
 const CoupleSplitView = lazy(() => import('./components/CoupleSplitView'));
 const SettingsView = lazy(() => import('./components/SettingsView'));
 const ReportPrintModal = lazy(() => import('./components/ReportPrintModal'));
+const GlobalSearchModal = lazy(() => import('./components/GlobalSearchModal'));
+const AiAssistantModal = lazy(() => import('./components/AiAssistantModal'));
 
 const STORAGE_KEY = 'finanpro_couple_state_v1';
+const LAYOUT_PREF_KEY = 'finanpro_layout_pref_v1';
+const APP_DISPLAY_VERSION = '2.1';
 
 export default function App() {
   const [state, setState] = useState(() => loadInitialFinanceState(STORAGE_KEY));
+  const [snapshots, setSnapshots] = useState(() => loadSnapshots());
 
   const [activeRoute, setActiveRoute] = useState('dashboard');
   const [fabOpen, setFabOpen] = useState(false);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [mobileQuickAddOpen, setMobileQuickAddOpen] = useState(false);
-  const [toast, setToast] = useState(null);
+  const [layoutPref, setLayoutPref] = useState(() => {
+    try {
+      return localStorage.getItem(LAYOUT_PREF_KEY) || 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
+  const [toast, setToast] = useState(null); // { message, undoSnapshotId }
+  const toastTimerRef = useRef(null);
+
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [isMonthIncomeModalOpen, setIsMonthIncomeModalOpen] = useState(false);
+  const [globalSearchState, setGlobalSearchState] = useState({ open: false, initialQuery: '' });
+  const [isAiAssistantOpen, setIsAiAssistantOpen] = useState(false);
 
-  // Supabase Cloud Sync & PWA State
-  const [supabaseConfig, setSupabaseConfig] = useState(() => getSupabaseConfig());
-  const [cloudSyncStatus, setCloudSyncStatus] = useState('idle'); // 'idle' | 'syncing' | 'synced' | 'error'
-  const [isOnline, setIsOnline] = useState(() =>
-    typeof navigator !== 'undefined' ? navigator.onLine : true
-  );
   const [deferredPwaPrompt, setDeferredPwaPrompt] = useState(null);
   const [isPwaGuideModalOpen, setIsPwaGuideModalOpen] = useState(false);
 
   const pwaEnv = (() => {
     if (typeof window === 'undefined' || typeof navigator === 'undefined') {
-      return { isStandalone: false, isIOS: false, isInAppBrowser: false };
+      return { isStandalone: false, isIOS: false, isInAppBrowser: false, isMobileDevice: false };
     }
     const ua = navigator.userAgent || '';
     const isIOS =
       /iphone|ipad|ipod/i.test(ua) ||
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isMobileDevice =
+      /android|iphone|ipod|iemobile|opera mini|mobile/i.test(ua) ||
+      (isIOS && window.screen && Math.min(window.screen.width, window.screen.height) <= 820);
     const isInAppBrowser = /whatsapp|instagram|fban|fbav|wv/i.test(ua);
     const isStandalone =
       Boolean(window.navigator.standalone) ||
       Boolean(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
-    return { isStandalone, isIOS, isInAppBrowser };
+    return { isStandalone, isIOS, isInAppBrowser, isMobileDevice };
   })();
-  const skipNextAutoPushRef = useRef(false);
-  const hasMountedRef = useRef(false);
-  const lastSyncedAtRef = useRef(supabaseConfig?.lastSyncAt || null);
-  const isPushPendingRef = useRef(false);
-  const hasPendingOfflineChangesRef = useRef(false);
+
+  const isForcedMobileLayout =
+    layoutPref === 'mobile' || (layoutPref === 'auto' && pwaEnv.isMobileDevice);
+
+  const handleSetLayoutPref = (nextPref) => {
+    setLayoutPref(nextPref);
+    try {
+      localStorage.setItem(LAYOUT_PREF_KEY, nextPref);
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const handleForceAppUpdate = async () => {
+    try {
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.update()));
+      }
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+    } catch {
+      // ignore
+    }
+    window.location.reload();
+  };
 
   // Global Modal for New or Edited Transaction (Expense or Income)
   const [txModal, setTxModal] = useState({
@@ -90,7 +125,7 @@ export default function App() {
     commitmentId: null
   });
   const [externalCommitmentModal, setExternalCommitmentModal] = useState(false);
-  const [quickCatEditor, setQuickCatEditor] = useState(null); // { id, name, color, icon, isNew }
+  const [quickCatEditor, setQuickCatEditor] = useState(null);
   const activeCategories = getCategories(state);
 
   const defaultCard = state.cards[0] || { id: 'card-inter', dueDay: 15, owner: 'partner1' };
@@ -109,10 +144,88 @@ export default function App() {
     propagateToPendingInstallments: true
   });
 
-  const showToast = (msg) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 3400);
-  };
+  const showToast = useCallback((msg, options = {}) => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    const duration = options.undoSnapshotId ? 6500 : 3400;
+    setToast({
+      message: msg,
+      undoSnapshotId: options.undoSnapshotId || null
+    });
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, duration);
+  }, []);
+
+  const createRestorePoint = useCallback((currentState, label) => {
+    const snap = recordSnapshot(currentState, label);
+    setSnapshots(loadSnapshots());
+    return snap;
+  }, []);
+
+  const handleRestoreSnapshot = useCallback(
+    (snapshotId, skipConfirm = false) => {
+      const snap = getSnapshotById(snapshotId);
+      if (!snap || !snap.state) {
+        showToast('Ponto de restauração não encontrado.');
+        return;
+      }
+      if (
+        !skipConfirm &&
+        !window.confirm(
+          `Deseja restaurar o ponto "${snap.label}"? Os dados voltarão exatamente para como estavam naquele momento.`
+        )
+      ) {
+        return;
+      }
+      const restored = sanitizeAndRepairCommitmentsState({
+        ...INITIAL_STATE,
+        ...snap.state
+      });
+      setState({
+        ...restored,
+        transactions: syncMonthIncomeAndTitheTransactions(
+          restored,
+          restored.selectedMonth || '2026-11'
+        )
+      });
+      showToast(`Estado restaurado com sucesso ("${snap.label}")! ↩✨`);
+    },
+    [showToast]
+  );
+
+  const handleDeleteSnapshot = useCallback((snapshotId) => {
+    const updated = deleteSnapshotById(snapshotId);
+    setSnapshots(updated);
+  }, []);
+
+  const handleCreateManualSnapshot = useCallback(() => {
+    createRestorePoint(
+      state,
+      `Ponto manual (${getMonthLabel(state.selectedMonth)})`
+    );
+    showToast('Ponto de restauração salvo localmente! 🔖');
+  }, [state, createRestorePoint, showToast]);
+
+  const {
+    supabaseConfig,
+    cloudSyncStatus,
+    isOnline,
+    skipNextAutoPushRef,
+    isSupabaseConfigured: cloudConfigured,
+    handleSaveSupabaseConfig,
+    handlePushToCloud,
+    handlePullFromCloud
+  } = useSupabaseCloudSync({
+    state,
+    setState,
+    storageKey: STORAGE_KEY,
+    isBusyEditing:
+      txModal.open || isMonthIncomeModalOpen || globalSearchState.open || isAiAssistantOpen,
+    showToast
+  });
 
   // Capture PWA beforeinstallprompt event
   useEffect(() => {
@@ -134,215 +247,26 @@ export default function App() {
     setIsPwaGuideModalOpen(true);
   };
 
-  const applyRemoteCloudMerge = (remotePayload) => {
-    if (!remotePayload || typeof remotePayload !== 'object') return;
-    const mapCardId = (cid) => {
-      if (!cid) return '';
-      if (cid === 'card-2') return 'card-inter';
-      if (cid === 'card-1' || cid === 'card-3') return 'card-nubank';
-      return cid;
-    };
-    setState((prev) => {
-      const mergedRaw = mergeCloudAndLocalState(prev, remotePayload);
-      const repaired = sanitizeAndRepairCommitmentsState({
-        ...INITIAL_STATE,
-        ...mergedRaw,
-        version: mergedRaw.version || '2.0.0',
-        cards: Array.isArray(mergedRaw.cards) ? mergedRaw.cards : INITIAL_STATE.cards,
-        transactions: Array.isArray(mergedRaw.transactions)
-          ? mergedRaw.transactions.map((t) => ({ ...t, cardId: mapCardId(t.cardId) }))
-          : INITIAL_STATE.transactions,
-        commitments: Array.isArray(mergedRaw.commitments)
-          ? mergedRaw.commitments.map((c) => ({ ...c, cardId: mapCardId(c.cardId) }))
-          : INITIAL_STATE.commitments,
-        couple: {
-          ...INITIAL_STATE.couple,
-          ...(mergedRaw.couple || {})
-        }
-      });
-      return {
-        ...repaired,
-        transactions: syncMonthIncomeAndTitheTransactions(
-          repaired,
-          repaired.selectedMonth || prev.selectedMonth || '2026-11'
-        )
-      };
-    });
-  };
-
-  // Auto-pull from Supabase on startup when configured & autoSync is enabled
-  useEffect(() => {
-    if (!isSupabaseConfigured(supabaseConfig) || !supabaseConfig.autoSync) return;
-    let cancelled = false;
-    (async () => {
-      setCloudSyncStatus('syncing');
-      const res = await pullStateFromSupabase(supabaseConfig);
-      if (cancelled) return;
-      if (res.ok && res.payload) {
-        skipNextAutoPushRef.current = true;
-        lastSyncedAtRef.current = res.updatedAt || new Date().toISOString();
-        applyRemoteCloudMerge(res.payload);
-        setCloudSyncStatus('synced');
-        setSupabaseConfig(getSupabaseConfig());
-      } else if (res.ok && res.empty) {
-        setCloudSyncStatus('idle');
-      } else {
-        setCloudSyncStatus('error');
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Sync to localStorage, apply theme class & optional auto-sync to Supabase
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch (e) {
-      console.error('Erro ao salvar localStorage:', e);
-    }
-    document.body.className = state.couple?.theme || 'theme-emerald';
-
-    if (!hasMountedRef.current) {
-      hasMountedRef.current = true;
-      return;
-    }
-
-    if (skipNextAutoPushRef.current) {
-      skipNextAutoPushRef.current = false;
-      return;
-    }
-
-    if (isSupabaseConfigured(supabaseConfig) && supabaseConfig.autoSync) {
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        hasPendingOfflineChangesRef.current = true;
-        return;
-      }
-      setCloudSyncStatus('syncing');
-      isPushPendingRef.current = true;
-      const timer = setTimeout(async () => {
-        let stateToPush = state;
-        const meta = await checkRemoteUpdatedAt(supabaseConfig);
-        const remoteMs = meta.ok && meta.updatedAt ? new Date(meta.updatedAt).getTime() : 0;
-        const localMs = lastSyncedAtRef.current ? new Date(lastSyncedAtRef.current).getTime() : 0;
-
-        if (remoteMs > localMs) {
-          const remoteRes = await pullStateFromSupabase(supabaseConfig);
-          if (remoteRes.ok && remoteRes.payload) {
-            stateToPush = mergeCloudAndLocalState(state, remoteRes.payload);
-            skipNextAutoPushRef.current = true;
-            applyRemoteCloudMerge(remoteRes.payload);
-          }
-        }
-
-        const res = await pushStateToSupabase(stateToPush, supabaseConfig);
-        isPushPendingRef.current = false;
-        if (res.ok) {
-          hasPendingOfflineChangesRef.current = false;
-          lastSyncedAtRef.current = res.syncedAt || new Date().toISOString();
-          setCloudSyncStatus('synced');
-          setSupabaseConfig((prev) => ({ ...prev, lastSyncAt: res.syncedAt }));
-        } else {
-          hasPendingOfflineChangesRef.current = true;
-          setCloudSyncStatus('error');
-        }
-      }, 1400);
-      return () => {
-        isPushPendingRef.current = false;
-        clearTimeout(timer);
-      };
-    }
-  }, [state]);
-
-  // Real-time background pull (on tab focus/visibility + every 8s when visible & idle)
-  useEffect(() => {
-    if (!isSupabaseConfigured(supabaseConfig) || !supabaseConfig.autoSync) return;
-    let checking = false;
-
-    const checkAndPullIfNewer = async () => {
-      if (checking || isPushPendingRef.current) return;
-      if (document.visibilityState === 'hidden') return;
-      if (txModal.open || isMonthIncomeModalOpen) return;
-
-      checking = true;
-      try {
-        const meta = await checkRemoteUpdatedAt(supabaseConfig);
-        if (!meta.ok || meta.empty || !meta.updatedAt) return;
-
-        const remoteMs = new Date(meta.updatedAt).getTime();
-        const localMs = lastSyncedAtRef.current ? new Date(lastSyncedAtRef.current).getTime() : 0;
-        if (remoteMs > localMs) {
-          setCloudSyncStatus('syncing');
-          const res = await pullStateFromSupabase(supabaseConfig);
-          if (res.ok && res.payload && !isPushPendingRef.current) {
-            skipNextAutoPushRef.current = true;
-            lastSyncedAtRef.current = res.updatedAt || meta.updatedAt;
-            applyRemoteCloudMerge(res.payload);
-            setCloudSyncStatus('synced');
-            setSupabaseConfig(getSupabaseConfig());
-          }
-        }
-      } finally {
-        checking = false;
-      }
-    };
-
-    const onFocusOrVisible = () => {
-      if (document.visibilityState === 'visible') {
-        checkAndPullIfNewer();
-      }
-    };
-
-    window.addEventListener('focus', onFocusOrVisible);
-    document.addEventListener('visibilitychange', onFocusOrVisible);
-    const intervalId = setInterval(checkAndPullIfNewer, 8000);
-
-    return () => {
-      window.removeEventListener('focus', onFocusOrVisible);
-      document.removeEventListener('visibilitychange', onFocusOrVisible);
-      clearInterval(intervalId);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [supabaseConfig.url, supabaseConfig.anonKey, supabaseConfig.coupleCode, supabaseConfig.autoSync, txModal.open, isMonthIncomeModalOpen]);
-
-  // Monitor online/offline status & auto-merge/sync on reconnect
-  useEffect(() => {
-    const onOffline = () => setIsOnline(false);
-    const onOnline = async () => {
-      setIsOnline(true);
-      if (isSupabaseConfigured(supabaseConfig) && supabaseConfig.autoSync && hasPendingOfflineChangesRef.current) {
-        setCloudSyncStatus('syncing');
-        const remote = await pullStateFromSupabase(supabaseConfig);
-        const stateToPush =
-          remote.ok && remote.payload ? mergeCloudAndLocalState(state, remote.payload) : state;
-        const pushed = await pushStateToSupabase(stateToPush, supabaseConfig);
-        if (pushed.ok) {
-          hasPendingOfflineChangesRef.current = false;
-          lastSyncedAtRef.current = pushed.syncedAt || new Date().toISOString();
-          skipNextAutoPushRef.current = true;
-          setState(stateToPush);
-          setCloudSyncStatus('synced');
-          showToast('Conexão restaurada! Alterações offline sincronizadas. ☁️');
-        } else {
-          setCloudSyncStatus('error');
-        }
-      }
-    };
-    window.addEventListener('offline', onOffline);
-    window.addEventListener('online', onOnline);
-    return () => {
-      window.removeEventListener('offline', onOffline);
-      window.removeEventListener('online', onOnline);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, supabaseConfig]);
-
-  // Fechar modais ao pressionar tecla Escape (Acessibilidade WCAG)
+  // Atalhos Globais de Teclado: Ctrl+K / Cmd+K (Busca Global) e Escape (Fechar modais)
   useEffect(() => {
     const handleGlobalKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setGlobalSearchState((prev) => ({ open: !prev.open, initialQuery: '' }));
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setIsAiAssistantOpen((prev) => !prev);
+        return;
+      }
       if (e.key === 'Escape') {
+        if (isAiAssistantOpen) {
+          setIsAiAssistantOpen(false);
+        }
+        if (globalSearchState.open) {
+          setGlobalSearchState({ open: false, initialQuery: '' });
+        }
         if (txModal.open) {
           setTxModal({ open: false, type: 'expense', editingId: null, commitmentId: null });
         }
@@ -352,6 +276,9 @@ export default function App() {
         if (isReportModalOpen) {
           setIsReportModalOpen(false);
         }
+        if (isPwaGuideModalOpen) {
+          setIsPwaGuideModalOpen(false);
+        }
         if (fabOpen) {
           setFabOpen(false);
         }
@@ -359,58 +286,15 @@ export default function App() {
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [txModal.open, isMonthIncomeModalOpen, isReportModalOpen, fabOpen]);
-
-  const handleSaveSupabaseConfig = (newCfg) => {
-    const saved = saveSupabaseConfig(newCfg);
-    setSupabaseConfig(saved);
-    showToast('Configuração de nuvem (Supabase) salva!');
-  };
-
-  const handlePushToCloud = async (customCfg) => {
-    const cfgToUse = customCfg || supabaseConfig;
-    if (!isSupabaseConfigured(cfgToUse)) {
-      showToast('Preencha a URL, Anon Key e Código do Casal primeiro.');
-      return { ok: false };
-    }
-    setCloudSyncStatus('syncing');
-    const res = await pushStateToSupabase(state, cfgToUse);
-    if (res.ok) {
-      lastSyncedAtRef.current = res.syncedAt || new Date().toISOString();
-      setCloudSyncStatus('synced');
-      setSupabaseConfig(getSupabaseConfig());
-      showToast('Dados sincronizados na nuvem com sucesso! ☁️✨');
-    } else {
-      setCloudSyncStatus('error');
-      showToast('Falha ao enviar para o Supabase. Verifique a tabela e chaves.');
-    }
-    return res;
-  };
-
-  const handlePullFromCloud = async (customCfg) => {
-    const cfgToUse = customCfg || supabaseConfig;
-    if (!isSupabaseConfigured(cfgToUse)) {
-      showToast('Preencha a URL, Anon Key e Código do Casal primeiro.');
-      return { ok: false };
-    }
-    setCloudSyncStatus('syncing');
-    const res = await pullStateFromSupabase(cfgToUse);
-    if (res.ok && res.payload) {
-      skipNextAutoPushRef.current = true;
-      lastSyncedAtRef.current = res.updatedAt || new Date().toISOString();
-      applyRemoteCloudMerge(res.payload);
-      setCloudSyncStatus('synced');
-      setSupabaseConfig(getSupabaseConfig());
-      showToast('Dados sincronizados e mesclados a partir da nuvem! 📲☁️');
-    } else if (res.ok && res.empty) {
-      setCloudSyncStatus('idle');
-      showToast('Nenhum dado encontrado para este Código do Casal ainda. Envie primeiro!');
-    } else {
-      setCloudSyncStatus('error');
-      showToast('Erro ao buscar dados da nuvem.');
-    }
-    return res;
-  };
+  }, [
+    globalSearchState.open,
+    isAiAssistantOpen,
+    txModal.open,
+    isMonthIncomeModalOpen,
+    isReportModalOpen,
+    isPwaGuideModalOpen,
+    fabOpen
+  ]);
 
   // Navegação de Mês na Sidebar garantindo sincronização de Salários, Primícias e Recorrentes Contínuas sem disparar push desnecessário na nuvem
   const handleNavigateMonth = (delta) => {
@@ -426,6 +310,26 @@ export default function App() {
         transactions: syncMonthIncomeAndTitheTransactions(nextState, nextMonth)
       };
     });
+  };
+
+  const handleJumpToSearchResult = (item) => {
+    if (!item) return;
+    if (item.month && item.month.length === 7 && item.month !== state.selectedMonth) {
+      skipNextAutoPushRef.current = true;
+      setState((prev) => {
+        const nextState = {
+          ...prev,
+          selectedMonth: item.month
+        };
+        return {
+          ...nextState,
+          transactions: syncMonthIncomeAndTitheTransactions(nextState, item.month)
+        };
+      });
+    }
+    if (item.route) {
+      setActiveRoute(item.route);
+    }
   };
 
   const handleOpenNewTransaction = (type = 'expense', preselectedCardId = null) => {
@@ -592,35 +496,34 @@ export default function App() {
           updatedCommitments = prev.commitments.map((c) =>
             c.id === commId
               ? {
-                ...c,
-                ...(shouldPropagate
-                  ? {
-                    title: txForm.title.trim(),
-                    category: txForm.category,
-                    owner: txForm.owner,
-                    paidBy: txForm.paidBy,
-                    paymentMethod: txForm.paymentMethod,
-                    cardId: effectiveCardId
-                  }
-                  : {}),
-                monthlyAmount: c.isIndefinite
-                  ? shouldPropagate
-                    ? amountNum
-                    : c.monthlyAmount || amountNum
-                  : c.monthlyAmount || amountNum,
-                totalAmount: c.isIndefinite
-                  ? shouldPropagate
-                    ? amountNum
-                    : c.totalAmount || c.monthlyAmount || amountNum
-                  : newTotal,
-                endDate: c.isIndefinite ? null : newEnd || c.endDate,
-                updatedAt: nowIso
-              }
+                  ...c,
+                  ...(shouldPropagate
+                    ? {
+                        title: txForm.title.trim(),
+                        category: txForm.category,
+                        owner: txForm.owner,
+                        paidBy: txForm.paidBy,
+                        paymentMethod: txForm.paymentMethod,
+                        cardId: effectiveCardId
+                      }
+                    : {}),
+                  monthlyAmount: c.isIndefinite
+                    ? shouldPropagate
+                      ? amountNum
+                      : c.monthlyAmount || amountNum
+                    : c.monthlyAmount || amountNum,
+                  totalAmount: c.isIndefinite
+                    ? shouldPropagate
+                      ? amountNum
+                      : c.totalAmount || c.monthlyAmount || amountNum
+                    : newTotal,
+                  endDate: c.isIndefinite ? null : newEnd || c.endDate,
+                  updatedAt: nowIso
+                }
               : c
           );
         }
 
-        // Se o usuário editou diretamente um Salário Mensal automático na tabela, sincronizar monthlyIncomes e recalcular Dízimo
         if (originalTx && isAutoSalaryTransaction(originalTx)) {
           const targetYm = (txForm.dueDate || originalTx.dueDate || prev.selectedMonth).slice(0, 7);
           const currentEff = getEffectiveMonthIncome(prev, targetYm);
@@ -635,9 +538,9 @@ export default function App() {
             couple:
               targetYm === prev.selectedMonth
                 ? {
-                  ...prev.couple,
-                  ...(isP2 ? { partner2Income: amountNum } : { partner1Income: amountNum })
-                }
+                    ...prev.couple,
+                    ...(isP2 ? { partner2Income: amountNum } : { partner1Income: amountNum })
+                  }
                 : prev.couple,
             monthlyIncomes: {
               ...(prev.monthlyIncomes || {}),
@@ -672,7 +575,6 @@ export default function App() {
       ...cleanForm
     } = txForm;
 
-    // Se o usuário selecionou "Fixa Mensal (Contínua / Sem data para finalizar)" direto no modal de gasto
     if (txForm.type === 'expense' && installmentMode === 'indefinite') {
       const commId = `comm-${Date.now()}`;
       const nowIso = new Date().toISOString();
@@ -732,7 +634,6 @@ export default function App() {
       return;
     }
 
-    // Se o usuário selecionou "Parcelado" (2x a 48x) direto no modal de gasto, gera automaticamente o parcelamento para os próximos meses
     const parsedCount = Math.max(1, parseInt(installmentsCount, 10) || 1);
     if (
       txForm.type === 'expense' &&
@@ -831,7 +732,72 @@ export default function App() {
     );
   };
 
-  // Clonagem Automática de Contas Fixas do Mês Anterior (Luz, Água, Condomínio, Internet, Feira, etc.)
+  // Converter simulação do "Cabe no Orçamento?" diretamente em compra real
+  const handleCreateSimulatedPurchase = (simPayload) => {
+    if (!simPayload || Number(simPayload.totalAmount) <= 0) return;
+    const nowIso = new Date().toISOString();
+
+    if (simPayload.installmentsCount <= 1 && Number(simPayload.downPayment || 0) <= 0) {
+      const singleTx = {
+        id: `tx-sim-${Date.now()}`,
+        title: simPayload.title,
+        type: 'expense',
+        category: simPayload.category,
+        amount: Number(simPayload.totalAmount),
+        purchaseDate: simPayload.purchaseDate,
+        dueDate: simPayload.firstDueDate,
+        paidDate: '',
+        status: 'pending',
+        owner: simPayload.owner,
+        paidBy: simPayload.paidBy,
+        paymentMethod: simPayload.paymentMethod,
+        cardId: simPayload.cardId || '',
+        updatedAt: nowIso
+      };
+      setState((prev) => ({
+        ...prev,
+        transactions: [singleTx, ...(prev.transactions || [])]
+      }));
+      showToast(`Compra "${simPayload.title}" (${formatCurrency(simPayload.totalAmount)}) lançada! ✨`);
+      return;
+    }
+
+    const generatedInstallments = [];
+    if (Number(simPayload.downPayment || 0) > 0) {
+      generatedInstallments.push({
+        number: 0,
+        amount: Number(simPayload.downPayment),
+        dueDate: simPayload.purchaseDate
+      });
+    }
+    (simPayload.schedule || []).forEach((inst) => {
+      generatedInstallments.push(inst);
+    });
+
+    handleAddCommitment({
+      title: simPayload.title,
+      type: 'installment',
+      category: simPayload.category,
+      totalAmount: simPayload.totalAmount,
+      downPayment: simPayload.downPayment || 0,
+      downPaymentMethod: simPayload.downPaymentMethod || 'PIX',
+      installmentsCount: simPayload.installmentsCount,
+      monthlyAmount: simPayload.schedule?.[0]?.amount || simPayload.totalAmount,
+      purchaseDate: simPayload.purchaseDate,
+      startDate: simPayload.firstDueDate,
+      endDate: simPayload.endDate,
+      dueDay: Number((simPayload.firstDueDate || '').split('-')[2]) || 15,
+      owner: simPayload.owner,
+      paidBy: simPayload.paidBy,
+      paymentMethod: simPayload.paymentMethod,
+      cardId: simPayload.cardId || '',
+      active: true,
+      notes: 'Criado a partir do Simulador "Cabe no Orçamento?".',
+      generatedInstallments
+    });
+  };
+
+  // Clonagem Automática de Contas Fixas do Mês Anterior
   const handleClonePreviousMonthFixedExpenses = () => {
     const targetYm = state.selectedMonth;
     const prevYm = shiftYearMonth(targetYm, -1);
@@ -847,7 +813,6 @@ export default function App() {
         t.category === 'saude' ||
         t.paymentMethod !== 'Cartão de Crédito');
 
-    // Search previous month first; if empty, fallback to reference month '2026-11'
     const candidateSourceTxs = state.transactions.filter(
       (t) => t.dueDate && t.dueDate.startsWith(prevYm) && isEligibleFixedExpense(t)
     );
@@ -856,8 +821,8 @@ export default function App() {
       candidateSourceTxs.length > 0
         ? candidateSourceTxs
         : state.transactions.filter(
-          (t) => t.dueDate && t.dueDate.startsWith('2026-11') && isEligibleFixedExpense(t)
-        );
+            (t) => t.dueDate && t.dueDate.startsWith('2026-11') && isEligibleFixedExpense(t)
+          );
 
     const existingTitlesInTarget = new Set(
       state.transactions
@@ -912,11 +877,11 @@ export default function App() {
       transactions: prev.transactions.map((t) =>
         t.id === txId
           ? {
-            ...t,
-            status: 'paid',
-            paidDate: t.dueDate || `${prev.selectedMonth}-10`,
-            updatedAt: nowIso
-          }
+              ...t,
+              status: 'paid',
+              paidDate: t.dueDate || `${prev.selectedMonth}-10`,
+              updatedAt: nowIso
+            }
           : t
       )
     }));
@@ -934,6 +899,76 @@ export default function App() {
     showToast('Status do lançamento atualizado!');
   };
 
+  const removeTransactionsWithCommitmentSync = (prevState, txIdsToDelete) => {
+    const nowIso = new Date().toISOString();
+    const idSet = new Set(txIdsToDelete);
+    const deletedTxs = prevState.transactions.filter((t) => idSet.has(t.id));
+    let remainingTransactions = prevState.transactions.filter((t) => !idSet.has(t.id));
+    let updatedCommitments = [...(prevState.commitments || [])];
+    const nextDeletedIds = { ...(prevState.deletedIds || {}) };
+    txIdsToDelete.forEach((id) => {
+      nextDeletedIds[id] = nowIso;
+    });
+
+    const affectedCommIds = Array.from(
+      new Set(deletedTxs.map((t) => t.commitmentId).filter(Boolean))
+    );
+
+    affectedCommIds.forEach((commId) => {
+      const brotherTxs = remainingTransactions
+        .filter((t) => t.commitmentId === commId)
+        .sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''));
+
+      if (brotherTxs.length === 0) {
+        nextDeletedIds[commId] = nowIso;
+        updatedCommitments = updatedCommitments.filter((c) => c.id !== commId);
+        return;
+      }
+
+      const regularTxs = brotherTxs.filter((t) => t.installmentNumber > 0);
+      const newTotalCount = regularTxs.length;
+      const renumberedTxs = brotherTxs.map((t) => {
+        if (t.installmentNumber === 0) return t;
+        const newIdx = regularTxs.findIndex((rt) => rt.id === t.id) + 1;
+        return {
+          ...t,
+          installmentNumber: newIdx,
+          totalInstallments: newTotalCount,
+          updatedAt: nowIso
+        };
+      });
+
+      const newTotalAmount = Number(
+        renumberedTxs.reduce((acc, t) => acc + Number(t.amount || 0), 0).toFixed(2)
+      );
+      const newEndDate = renumberedTxs[renumberedTxs.length - 1].dueDate;
+
+      updatedCommitments = updatedCommitments.map((c) =>
+        c.id === commId
+          ? {
+              ...c,
+              totalAmount: c.isIndefinite ? c.totalAmount : newTotalAmount,
+              installmentsCount: c.isIndefinite ? c.installmentsCount : newTotalCount,
+              endDate: c.isIndefinite ? null : newEndDate,
+              updatedAt: nowIso
+            }
+          : c
+      );
+
+      remainingTransactions = remainingTransactions.map((t) => {
+        const renumbered = renumberedTxs.find((rt) => rt.id === t.id);
+        return renumbered || t;
+      });
+    });
+
+    return {
+      ...prevState,
+      deletedIds: nextDeletedIds,
+      commitments: updatedCommitments,
+      transactions: remainingTransactions
+    };
+  };
+
   const handleDeleteTransaction = (txId) => {
     const targetToConfirm = state.transactions.find((t) => t.id === txId);
     if (
@@ -947,83 +982,101 @@ export default function App() {
       return;
     }
 
-    setState((prev) => {
-      const nowIso = new Date().toISOString();
-      const targetTx = prev.transactions.find((t) => t.id === txId);
-      const remainingTransactions = prev.transactions.filter((t) => t.id !== txId);
-      const nextDeletedIds = { ...(prev.deletedIds || {}), [txId]: nowIso };
+    const snap = createRestorePoint(
+      state,
+      `Antes de excluir "${targetToConfirm?.title || 'lançamento'}"`
+    );
 
-      // If it belonged to a commitment, keep commitment and remaining transactions in sync
-      if (targetTx && targetTx.commitmentId) {
-        const commId = targetTx.commitmentId;
-        const brotherTxs = remainingTransactions
-          .filter((t) => t.commitmentId === commId)
-          .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
-
-        if (brotherTxs.length === 0) {
-          // If all installments were deleted, remove the commitment master record
-          nextDeletedIds[commId] = nowIso;
-          return {
-            ...prev,
-            deletedIds: nextDeletedIds,
-            commitments: prev.commitments.filter((c) => c.id !== commId),
-            transactions: remainingTransactions
-          };
-        }
-
-        // Renumber remaining installments so counting stays consistent (e.g. 1/3, 2/3)
-        const regularTxs = brotherTxs.filter((t) => t.installmentNumber > 0);
-        const newTotalCount = regularTxs.length;
-        const renumberedTxs = brotherTxs.map((t) => {
-          if (t.installmentNumber === 0) return t; // down payment
-          const newIdx = regularTxs.findIndex((rt) => rt.id === t.id) + 1;
-          return {
-            ...t,
-            installmentNumber: newIdx,
-            totalInstallments: newTotalCount,
-            updatedAt: nowIso
-          };
-        });
-
-        // Update commitments master record
-        const newTotalAmount = renumberedTxs.reduce((acc, t) => acc + Number(t.amount || 0), 0);
-        const newEndDate = renumberedTxs[renumberedTxs.length - 1].dueDate;
-
-        const updatedCommitments = prev.commitments.map((c) =>
-          c.id === commId
-            ? {
-              ...c,
-              totalAmount: newTotalAmount,
-              installmentsCount: newTotalCount,
-              endDate: newEndDate,
-              updatedAt: nowIso
-            }
-            : c
-        );
-
-        const updatedTransactions = remainingTransactions.map((t) => {
-          const renumbered = renumberedTxs.find((rt) => rt.id === t.id);
-          return renumbered || t;
-        });
-
-        return {
-          ...prev,
-          deletedIds: nextDeletedIds,
-          commitments: updatedCommitments,
-          transactions: updatedTransactions
-        };
-      }
-
-      return {
-        ...prev,
-        deletedIds: nextDeletedIds,
-        transactions: remainingTransactions
-      };
-    });
-    showToast('Lançamento removido.');
+    setState((prev) => removeTransactionsWithCommitmentSync(prev, [txId]));
+    showToast('Lançamento removido.', { undoSnapshotId: snap?.id });
   };
 
-  // Extra Income (Uber, Aulas Particulares & Vendas) Handlers — Sincronizados automaticamente com Primícias na Agenda
+  // Ações em Lote na Tabela de Lançamentos
+  const handleBatchUpdateTransactions = (txIds = [], payload = {}) => {
+    if (!Array.isArray(txIds) || txIds.length === 0) return;
+    const snap = createRestorePoint(
+      state,
+      `Antes de edição em lote (${txIds.length} itens)`
+    );
+    const idSet = new Set(txIds);
+    const nowIso = new Date().toISOString();
+
+    setState((prev) => ({
+      ...prev,
+      transactions: prev.transactions.map((t) => {
+        if (!idSet.has(t.id)) return t;
+        if (payload.action === 'mark_paid') {
+          return {
+            ...t,
+            status: 'paid',
+            paidDate: t.paidDate || t.dueDate || `${prev.selectedMonth}-10`,
+            updatedAt: nowIso
+          };
+        }
+        if (payload.action === 'mark_pending') {
+          return {
+            ...t,
+            status: 'pending',
+            paidDate: '',
+            updatedAt: nowIso
+          };
+        }
+        if (payload.action === 'fund_cdi') {
+          if (t.type !== 'expense' || t.paymentMethod !== 'Cartão de Crédito') return t;
+          const nextFunded = !t.alreadyFundedInCdi;
+          const txYm = (t.dueDate || prev.selectedMonth).slice(0, 7);
+          return {
+            ...t,
+            alreadyFundedInCdi: nextFunded,
+            fundedMonth: nextFunded ? t.fundedMonth || shiftYearMonth(txYm, -1) : '',
+            updatedAt: nowIso
+          };
+        }
+        if (payload.action === 'set_category' && payload.category) {
+          return {
+            ...t,
+            category: payload.category,
+            updatedAt: nowIso
+          };
+        }
+        if (payload.action === 'set_owner' && payload.owner) {
+          return {
+            ...t,
+            owner: payload.owner,
+            updatedAt: nowIso
+          };
+        }
+        return t;
+      })
+    }));
+
+    showToast(`${txIds.length} lançamento(s) atualizado(s) em lote! ⚡`, {
+      undoSnapshotId: snap?.id
+    });
+  };
+
+  const handleBatchDeleteTransactions = (txIds = []) => {
+    if (!Array.isArray(txIds) || txIds.length === 0) return false;
+    if (
+      !window.confirm(
+        `Deseja realmente excluir os ${txIds.length} lançamento(s) selecionado(s)?`
+      )
+    ) {
+      return false;
+    }
+
+    const snap = createRestorePoint(
+      state,
+      `Antes de excluir ${txIds.length} lançamento(s) em lote`
+    );
+    setState((prev) => removeTransactionsWithCommitmentSync(prev, txIds));
+    showToast(`${txIds.length} lançamento(s) excluído(s) em lote.`, {
+      undoSnapshotId: snap?.id
+    });
+    return true;
+  };
+
+  // Extra Income Handlers
   const handleAddExtraIncome = (itemData, companionNextMonthItem = null) => {
     const baseTs = Date.now();
     const nowIso = new Date().toISOString();
@@ -1133,6 +1186,11 @@ export default function App() {
   };
 
   const handleDeleteExtraIncome = (itemId) => {
+    const target = (state.extraIncomes || []).find((i) => i.id === itemId);
+    const snap = createRestorePoint(
+      state,
+      `Antes de excluir renda extra "${target?.title || ''}"`
+    );
     setState((prev) => {
       const nowIso = new Date().toISOString();
       const targetItem = (prev.extraIncomes || []).find((i) => i.id === itemId);
@@ -1148,7 +1206,7 @@ export default function App() {
         transactions: syncMonthIncomeAndTitheTransactions(nextState, targetYm)
       };
     });
-    showToast('Registro de renda extra removido.');
+    showToast('Registro de renda extra removido.', { undoSnapshotId: snap?.id });
   };
 
   const handleUpdateWeeklyExtraFuel = (ym, weekLabel, fuelAmount) => {
@@ -1209,12 +1267,12 @@ export default function App() {
       const nowIso = new Date().toISOString();
       const nextStudents = found
         ? existing.map((s) =>
-          s.id === found.id ? { ...s, name, defaultTitle, unitPrice, updatedAt: nowIso } : s
-        )
+            s.id === found.id ? { ...s, name, defaultTitle, unitPrice, updatedAt: nowIso } : s
+          )
         : [
-          ...existing,
-          { id: `stu-${Date.now()}`, name, defaultTitle, unitPrice, updatedAt: nowIso }
-        ];
+            ...existing,
+            { id: `stu-${Date.now()}`, name, defaultTitle, unitPrice, updatedAt: nowIso }
+          ];
       return { ...prev, savedStudents: nextStudents };
     });
     showToast(`Aluno "${name}" salvo para lançamentos rápidos! 🎓`);
@@ -1542,13 +1600,101 @@ export default function App() {
     showToast(`Saldo de ${formatCurrency(cleanCarry)} transferido para ${getMonthLabel(nextYm)}!`);
   };
 
-  const handleImportStatementTransactions = (importedTxs) => {
+  const handleImportStatementTransactions = (importedTxs, importedCommitments = []) => {
     if (!Array.isArray(importedTxs) || importedTxs.length === 0) return;
+    const snap = createRestorePoint(
+      state,
+      `Antes de importar extrato (${importedTxs.length} itens)`
+    );
     setState((prev) => ({
       ...prev,
+      commitments:
+        Array.isArray(importedCommitments) && importedCommitments.length > 0
+          ? [...importedCommitments, ...(prev.commitments || [])]
+          : prev.commitments,
       transactions: [...importedTxs, ...(prev.transactions || [])]
     }));
-    showToast(`${importedTxs.length} lançamento(s) importado(s) do extrato! 📄`);
+    const extraCommMsg =
+      Array.isArray(importedCommitments) && importedCommitments.length > 0
+        ? ` (+${importedCommitments.length} parcelamento(s) futuro(s))`
+        : '';
+    showToast(`${importedTxs.length} lançamento(s) importado(s)${extraCommMsg}! 📄`, {
+      undoSnapshotId: snap?.id
+    });
+  };
+
+  const handleSaveSharedAiConfig = (sharedCfg) => {
+    setState((prev) => ({
+      ...prev,
+      couple: {
+        ...prev.couple,
+        sharedAiConfig: sharedCfg || null,
+        updatedAt: new Date().toISOString()
+      }
+    }));
+  };
+
+  const handleApplyAiCommitPayload = (commitPayload, draftedCount = 1) => {
+    if (!commitPayload) return;
+    const {
+      transactionsToAdd = [],
+      commitmentsToAdd = [],
+      extraIncomesToAdd = []
+    } = commitPayload;
+
+    if (
+      transactionsToAdd.length === 0 &&
+      commitmentsToAdd.length === 0 &&
+      extraIncomesToAdd.length === 0
+    ) {
+      return;
+    }
+
+    const snap = createRestorePoint(
+      state,
+      `Antes de lançar ${draftedCount} item(ns) via Assistente IA`
+    );
+
+    setState((prev) => {
+      let nextState = {
+        ...prev,
+        commitments:
+          commitmentsToAdd.length > 0
+            ? [...commitmentsToAdd, ...(prev.commitments || [])]
+            : prev.commitments,
+        extraIncomes:
+          extraIncomesToAdd.length > 0
+            ? [...extraIncomesToAdd, ...(prev.extraIncomes || [])]
+            : prev.extraIncomes,
+        transactions:
+          transactionsToAdd.length > 0
+            ? [...transactionsToAdd, ...(prev.transactions || [])]
+            : prev.transactions
+      };
+
+      if (extraIncomesToAdd.length > 0) {
+        const affectedYms = Array.from(
+          new Set(
+            extraIncomesToAdd
+              .map((i) => (i.date ? i.date.slice(0, 7) : prev.selectedMonth))
+              .filter(Boolean)
+          )
+        );
+        affectedYms.forEach((ym) => {
+          nextState = {
+            ...nextState,
+            transactions: syncMonthIncomeAndTitheTransactions(nextState, ym)
+          };
+        });
+      }
+
+      return nextState;
+    });
+
+    showToast(
+      `Assistente IA: ${draftedCount} item(ns) lançado(s) com sucesso! ✨`,
+      { undoSnapshotId: snap?.id }
+    );
   };
 
   const handleToggleTransactionCdiReserve = (txId) => {
@@ -1647,25 +1793,30 @@ export default function App() {
 
   const handleDeleteCategory = (catId) => {
     if (!catId || catId === 'dizimo' || catId === 'outros') return;
-    setState((prev) => {
-      const currentCats = getCategories(prev);
-      const target = currentCats.find((c) => c.id === catId);
-      if (target && !window.confirm(`Deseja remover a categoria "${target.name}"? Os lançamentos dela passarão para "Outros Gastos".`)) {
-        return prev;
-      }
-      return {
-        ...prev,
-        categories: currentCats.filter((c) => c.id !== catId),
-        deletedIds: { ...(prev.deletedIds || {}), [catId]: new Date().toISOString() },
-        transactions: (prev.transactions || []).map((t) =>
-          t.category === catId ? { ...t, category: 'outros' } : t
-        ),
-        commitments: (prev.commitments || []).map((c) =>
-          c.category === catId ? { ...c, category: 'outros' } : c
-        )
-      };
-    });
-    showToast('Categoria removida.');
+    const currentCats = getCategories(state);
+    const target = currentCats.find((c) => c.id === catId);
+    if (
+      target &&
+      !window.confirm(
+        `Deseja remover a categoria "${target.name}"? Os lançamentos dela passarão para "Outros Gastos".`
+      )
+    ) {
+      return;
+    }
+
+    const snap = createRestorePoint(state, `Antes de remover categoria "${target?.name || ''}"`);
+    setState((prev) => ({
+      ...prev,
+      categories: getCategories(prev).filter((c) => c.id !== catId),
+      deletedIds: { ...(prev.deletedIds || {}), [catId]: new Date().toISOString() },
+      transactions: (prev.transactions || []).map((t) =>
+        t.category === catId ? { ...t, category: 'outros' } : t
+      ),
+      commitments: (prev.commitments || []).map((c) =>
+        c.category === catId ? { ...c, category: 'outros' } : c
+      )
+    }));
+    showToast('Categoria removida.', { undoSnapshotId: snap?.id });
   };
 
   const handleAddCommitment = (newCommData) => {
@@ -1697,11 +1848,11 @@ export default function App() {
       paidBy: commRecord.paidBy,
       paymentMethod:
         inst.number === 0
-          ? (commRecord.downPaymentMethod || 'PIX')
+          ? commRecord.downPaymentMethod || 'PIX'
           : commRecord.paymentMethod,
       cardId:
         inst.number === 0
-          ? '' // Entrada à vista não infla nem prende limite de fatura de cartão
+          ? ''
           : commRecord.paymentMethod === 'Cartão de Crédito'
             ? commRecord.cardId
             : '',
@@ -1732,6 +1883,11 @@ export default function App() {
       return;
     }
 
+    const snap = createRestorePoint(
+      state,
+      `Antes de excluir contrato "${targetComm?.title || ''}"`
+    );
+
     setState((prev) => {
       const nowIso = new Date().toISOString();
       const nextDeletedIds = { ...(prev.deletedIds || {}), [commId]: nowIso };
@@ -1747,10 +1903,11 @@ export default function App() {
         transactions: prev.transactions.filter((t) => t.commitmentId !== commId)
       };
     });
-    showToast('Parcelamento e parcelas vinculadas excluídos.');
+    showToast('Parcelamento e parcelas vinculadas excluídos.', {
+      undoSnapshotId: snap?.id
+    });
   };
 
-  // Edição completa de Parcelamento / Conta Fixa existente (incluindo quantidade de meses, modo contínuo e datas)
   const handleUpdateCommitment = (commId, updates) => {
     setState((prev) => {
       const existingComm = prev.commitments.find((c) => c.id === commId);
@@ -1851,11 +2008,14 @@ export default function App() {
         };
       });
 
-      const allCommTxs = [...preservedTxs.map((t) =>
-        t.installmentNumber > 0
-          ? { ...t, totalInstallments: isIndefinite ? undefined : targetTotalCount }
-          : t
-      ), ...rebuiltPendingTxs];
+      const allCommTxs = [
+        ...preservedTxs.map((t) =>
+          t.installmentNumber > 0
+            ? { ...t, totalInstallments: isIndefinite ? undefined : targetTotalCount }
+            : t
+        ),
+        ...rebuiltPendingTxs
+      ];
 
       const newTotalAmount = Number(
         allCommTxs.reduce((acc, t) => acc + Number(t.amount || 0), 0).toFixed(2)
@@ -1915,7 +2075,6 @@ export default function App() {
     showToast(`Contrato "${updates.title}" atualizado com sucesso! ✏️`);
   };
 
-  // Antecipação de Parcelas com Desconto (Estilo Nubank / Inter)
   const handleAnticipateInstallments = (
     commId,
     txIdsToAnticipate = [],
@@ -1982,10 +2141,10 @@ export default function App() {
       const updatedCommitments = prev.commitments.map((c) =>
         c.id === commId
           ? {
-            ...c,
-            totalAmount: newTotalAmount,
-            endDate: newEndDate || c.endDate
-          }
+              ...c,
+              totalAmount: newTotalAmount,
+              endDate: newEndDate || c.endDate
+            }
           : c
       );
 
@@ -1999,11 +2158,11 @@ export default function App() {
     showToast(
       cleanDiscount > 0
         ? `${txIdsToAnticipate.length} parcela(s) antecipada(s) com economia de ${formatCurrency(
-          cleanDiscount
-        )}! ⚡🎉`
+            cleanDiscount
+          )}! ⚡🎉`
         : `${txIdsToAnticipate.length} parcela(s) antecipada(s) para ${getMonthLabel(
-          state.selectedMonth
-        )}! ⚡`
+            state.selectedMonth
+          )}! ⚡`
     );
   };
 
@@ -2029,12 +2188,10 @@ export default function App() {
           : null;
 
     setState((prev) => {
-      // 1. Update card
       const updatedCards = prev.cards.map((c) =>
         c.id === cardId ? { ...c, ...updatedCardData } : c
       );
 
-      // 2. Update pending transactions linked to this card with safe month day clamping & updated paidBy
       const updatedTransactions = prev.transactions.map((t) => {
         if (t.cardId === cardId && t.status === 'pending' && t.dueDate) {
           const ym = t.dueDate.slice(0, 7);
@@ -2047,7 +2204,6 @@ export default function App() {
         return t;
       });
 
-      // 3. Update commitments linked to this card (recalculate endDate to match new dueDay)
       const updatedCommitments = prev.commitments.map((comm) => {
         if (comm.cardId === cardId) {
           const linked = updatedTransactions
@@ -2086,12 +2242,13 @@ export default function App() {
   };
 
   const handleDeleteCard = (cardId) => {
+    const target = state.cards.find((c) => c.id === cardId);
+    const snap = createRestorePoint(state, `Antes de remover cartão "${target?.name || ''}"`);
     setState((prev) => {
       const nowIso = new Date().toISOString();
       const remainingCards = prev.cards.filter((c) => c.id !== cardId);
       const fallbackCard = remainingCards[0] || null;
 
-      // Safely reassign or clean transactions & commitments linked to deleted card
       const updatedTransactions = prev.transactions.map((t) => {
         if (t.cardId === cardId) {
           return {
@@ -2124,7 +2281,7 @@ export default function App() {
         commitments: updatedCommitments
       };
     });
-    showToast('Cartão removido e lançamentos atualizados.');
+    showToast('Cartão removido e lançamentos atualizados.', { undoSnapshotId: snap?.id });
   };
 
   const handlePayFullCardInvoice = (cardId, yearMonth) => {
@@ -2133,15 +2290,15 @@ export default function App() {
       ...prev,
       transactions: prev.transactions.map((t) =>
         t.cardId === cardId &&
-          t.dueDate &&
-          t.dueDate.startsWith(yearMonth) &&
-          t.status === 'pending'
+        t.dueDate &&
+        t.dueDate.startsWith(yearMonth) &&
+        t.status === 'pending'
           ? {
-            ...t,
-            status: 'paid',
-            paidDate: t.dueDate || `${yearMonth}-15`,
-            updatedAt: nowIso
-          }
+              ...t,
+              status: 'paid',
+              paidDate: t.dueDate || `${yearMonth}-15`,
+              updatedAt: nowIso
+            }
           : t
       )
     }));
@@ -2172,7 +2329,6 @@ export default function App() {
 
       let updatedTransactions = prev.transactions;
       if (recordAsTransaction && targetGoal) {
-        // Mapeamento inteligente de categoria da Caixinha para o plano de contas
         const gCat = `${targetGoal.category || ''} ${targetGoal.title || ''}`.toLowerCase();
         let txCategory = 'outros';
         if (gCat.includes('viag') || gCat.includes('sonho') || gCat.includes('férias') || gCat.includes('praia')) {
@@ -2213,13 +2369,15 @@ export default function App() {
   };
 
   const handleDeleteGoal = (goalId) => {
+    const target = state.goals.find((g) => g.id === goalId);
+    const snap = createRestorePoint(state, `Antes de remover meta "${target?.title || ''}"`);
     const nowIso = new Date().toISOString();
     setState((prev) => ({
       ...prev,
       deletedIds: { ...(prev.deletedIds || {}), [goalId]: nowIso },
       goals: prev.goals.filter((g) => g.id !== goalId)
     }));
-    showToast('Meta removida.');
+    showToast('Meta removida.', { undoSnapshotId: snap?.id });
   };
 
   const handleUpdateGoal = (goalId, updatedGoalData) => {
@@ -2326,7 +2484,6 @@ export default function App() {
     showToast('Checklist reiniciado para a nova rotina mensal! ✨');
   };
 
-  // Liquidação do Acerto Mensal do Casal com 1 Clique
   const handleSettleMonthSplit = (yearMonth, settlementPayload) => {
     const ym = yearMonth || state.selectedMonth;
     const todayIso = new Date().toISOString().slice(0, 10);
@@ -2343,7 +2500,6 @@ export default function App() {
         }
       };
 
-      // Marca automaticamente a tarefa de fechamento/acerto no Checklist do Mês
       const updatedChecklist = (prev.checklist || []).map((item) => {
         const lower = (item.title || '').toLowerCase();
         if (lower.includes('acerto') || lower.includes('fechamento') || item.id === 'chk-6' || item.id === 'chk-8') {
@@ -2369,7 +2525,6 @@ export default function App() {
       const nextSettlements = { ...(prev.monthlySettlements || {}) };
       delete nextSettlements[ym];
 
-      // Desmarca automaticamente a tarefa de fechamento/acerto no Checklist do Mês para refletir a reabertura
       const updatedChecklist = (prev.checklist || []).map((item) => {
         const lower = (item.title || '').toLowerCase();
         if (lower.includes('acerto') || lower.includes('fechamento') || item.id === 'chk-6' || item.id === 'chk-8') {
@@ -2400,21 +2555,21 @@ export default function App() {
       const updatedMonthlyIncomes =
         hasIncomeOrDonationUpdate && prev.monthlyIncomes?.[ym]
           ? {
-            ...prev.monthlyIncomes,
-            [ym]: {
-              ...prev.monthlyIncomes[ym],
-              ...(updates.partner1Income !== undefined
-                ? { partner1Income: Number(updates.partner1Income) }
-                : {}),
-              ...(updates.partner2Income !== undefined
-                ? { partner2Income: Number(updates.partner2Income) }
-                : {}),
-              ...(updates.donationAmount !== undefined
-                ? { donationAmount: Number(updates.donationAmount) }
-                : {}),
-              updatedAt: nowIso
+              ...prev.monthlyIncomes,
+              [ym]: {
+                ...prev.monthlyIncomes[ym],
+                ...(updates.partner1Income !== undefined
+                  ? { partner1Income: Number(updates.partner1Income) }
+                  : {}),
+                ...(updates.partner2Income !== undefined
+                  ? { partner2Income: Number(updates.partner2Income) }
+                  : {}),
+                ...(updates.donationAmount !== undefined
+                  ? { donationAmount: Number(updates.donationAmount) }
+                  : {}),
+                updatedAt: nowIso
+              }
             }
-          }
           : prev.monthlyIncomes;
 
       const nextState = {
@@ -2460,6 +2615,8 @@ export default function App() {
         return;
       }
 
+      const snap = createRestorePoint(state, 'Antes de importar arquivo de Backup (.json)');
+
       const mapCardId = (cid) => {
         if (!cid) return '';
         if (cid === 'card-2') return 'card-inter';
@@ -2502,7 +2659,9 @@ export default function App() {
 
       setState(syncedState);
       if (!options.silentToast) {
-        showToast('Backup JSON restaurado com sucesso! ✨');
+        showToast('Backup JSON restaurado com sucesso! ✨', {
+          undoSnapshotId: snap?.id
+        });
       }
     } catch (err) {
       console.error('Erro na importação de backup:', err);
@@ -2513,9 +2672,10 @@ export default function App() {
   const handleResetToDemo = () => {
     if (
       window.confirm(
-        'Tem certeza de que deseja restaurar os dados de demonstração? Todas as suas alterações, contas, metas e rendas cadastradas serão substituídas pelo modelo inicial.'
+        'Tem certeza de que deseja restaurar os dados de demonstração? Todas as suas alterações atuais serão substituídas pelo modelo inicial.'
       )
     ) {
+      const snap = createRestorePoint(state, 'Antes de restaurar dados de demonstração');
       setState({
         ...INITIAL_STATE,
         transactions: syncMonthIncomeAndTitheTransactions(
@@ -2523,16 +2683,17 @@ export default function App() {
           INITIAL_STATE.selectedMonth || '2026-11'
         )
       });
-      showToast('Dados de demonstração restaurados!');
+      showToast('Dados de demonstração restaurados!', { undoSnapshotId: snap?.id });
     }
   };
 
   const handleClearAllData = () => {
     if (
       window.confirm(
-        'Atenção: deseja zerar TODOS os dados financeiros (lançamentos, parcelamentos, cartões, metas, rendas extras e salários)?\n\nRecomendamos exportar um backup .json antes se quiser guardar o histórico atual. Essa ação não pode ser desfeita.'
+        'Atenção: deseja zerar TODOS os dados financeiros (lançamentos, parcelamentos, cartões, metas, rendas extras e salários)?\n\nUm ponto de restauração local será salvo automaticamente caso precise desfazer.'
       )
     ) {
+      const snap = createRestorePoint(state, 'Antes de zerar todos os dados');
       setState((prev) => {
         const clearedState = {
           ...prev,
@@ -2567,7 +2728,9 @@ export default function App() {
           )
         };
       });
-      showToast('Sistema zerado! Pronto para registrar seus gastos reais.');
+      showToast('Sistema zerado! Pronto para registrar seus gastos reais.', {
+        undoSnapshotId: snap?.id
+      });
     }
   };
 
@@ -2582,8 +2745,6 @@ export default function App() {
     { id: 'settings', label: 'Configurações', icon: 'fa-gear' }
   ];
 
-  const selectedCardInModal = state.cards.find((c) => c.id === txForm.cardId);
-
   const isSecondaryMobileRoute = ['cards', 'couple', 'goals', 'settings'].includes(activeRoute);
 
   const handleSelectRoute = (routeId) => {
@@ -2597,7 +2758,11 @@ export default function App() {
   };
 
   return (
-    <div className="app-shell">
+    <div
+      className={`app-shell ${isForcedMobileLayout ? 'force-mobile-layout' : ''} ${
+        !pwaEnv.isMobileDevice && layoutPref === 'mobile' ? 'desktop-mobile-preview' : ''
+      }`}
+    >
       {/* BARRA SUPERIOR COMPACTA EXCLUSIVA PARA CELULAR (ANDROID & iOS) */}
       <header className="mobile-top-header no-print">
         <div className="mobile-brand" onClick={() => handleSelectRoute('dashboard')}>
@@ -2628,7 +2793,25 @@ export default function App() {
         </div>
 
         <div className="mobile-top-actions">
-          {isSupabaseConfigured(supabaseConfig) && (
+          <button
+            type="button"
+            className="mobile-icon-action"
+            title="Assistente IA (Enviar Print, Foto ou PDF)"
+            aria-label="Assistente IA"
+            onClick={() => setIsAiAssistantOpen(true)}
+          >
+            <i className="fa-solid fa-wand-magic-sparkles text-emerald"></i>
+          </button>
+          <button
+            type="button"
+            className="mobile-icon-action"
+            title="Busca Global em todos os meses"
+            aria-label="Busca Global"
+            onClick={() => setGlobalSearchState({ open: true, initialQuery: '' })}
+          >
+            <i className="fa-solid fa-magnifying-glass"></i>
+          </button>
+          {cloudConfigured && (
             <button
               type="button"
               className="mobile-icon-action"
@@ -2656,6 +2839,16 @@ export default function App() {
           >
             <i className="fa-solid fa-sack-dollar"></i>
           </button>
+          {!pwaEnv.isMobileDevice && layoutPref === 'mobile' && (
+            <button
+              type="button"
+              className="mobile-icon-action"
+              title="Voltar para Visão Computador (Desktop)"
+              onClick={() => handleSetLayoutPref('desktop')}
+            >
+              <i className="fa-solid fa-desktop"></i>
+            </button>
+          )}
         </div>
       </header>
 
@@ -2711,8 +2904,23 @@ export default function App() {
             <i className="fa-solid fa-cloud-arrow-down"></i> Backup Rápido (.json)
           </button>
           <div className="version-tag">
-            <span>FinanPro v{state.version}</span>
-            <span>Wesley &amp; {state.couple.partner2Name}</span>
+            <span>FinanPro v{APP_DISPLAY_VERSION}</span>
+            <button
+              type="button"
+              onClick={handleForceAppUpdate}
+              title="Limpar cache de tela e verificar versão mais recente (seus dados permanecem salvos)"
+              style={{
+                background: 'none',
+                border: 'none',
+                color: 'rgba(255,255,255,0.7)',
+                fontSize: '11px',
+                cursor: 'pointer',
+                padding: 0,
+                textDecoration: 'underline'
+              }}
+            >
+              🔄 Atualizar
+            </button>
           </div>
         </div>
       </aside>
@@ -2747,7 +2955,30 @@ export default function App() {
           </div>
 
           <div className="topbar-right">
-            {isSupabaseConfigured(supabaseConfig) && (
+            <button
+              type="button"
+              className="btn btn-sm btn-soft"
+              style={{ gap: '6px' }}
+              title="Conversar com a IA, colar prints ou enviar faturas/extratos em PDF"
+              onClick={() => setIsAiAssistantOpen(true)}
+            >
+              <i className="fa-solid fa-wand-magic-sparkles text-emerald"></i>
+              <span>Assistente IA</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-sm btn-outline"
+              style={{ gap: '6px' }}
+              title="Pesquisar em todos os meses (Atalho: Ctrl+K)"
+              onClick={() => setGlobalSearchState({ open: true, initialQuery: '' })}
+            >
+              <i className="fa-solid fa-magnifying-glass"></i>
+              <span>Buscar</span>
+              <kbd className="kbd-shortcut">Ctrl K</kbd>
+            </button>
+
+            {cloudConfigured && (
               <button
                 className="btn btn-sm btn-outline"
                 style={{ gap: '6px' }}
@@ -2755,12 +2986,13 @@ export default function App() {
                 onClick={() => handlePullFromCloud()}
               >
                 <i
-                  className={`fa-solid ${cloudSyncStatus === 'syncing'
+                  className={`fa-solid ${
+                    cloudSyncStatus === 'syncing'
                       ? 'fa-arrows-rotate fa-spin'
                       : cloudSyncStatus === 'error'
                         ? 'fa-triangle-exclamation text-amber'
                         : 'fa-cloud-check text-emerald'
-                    }`}
+                  }`}
                 ></i>{' '}
                 <span>
                   {!isOnline
@@ -2785,6 +3017,17 @@ export default function App() {
                 <span>Instalar App</span>
               </button>
             )}
+            <button
+              type="button"
+              className="btn btn-sm btn-outline"
+              style={{ gap: '6px' }}
+              title="Alternar para o modo de visualização Mobile / Compacto"
+              onClick={() => handleSetLayoutPref('mobile')}
+            >
+              <i className="fa-solid fa-mobile-screen"></i>
+              <span>Visão Mobile</span>
+            </button>
+
             <button
               className="btn btn-sm btn-outline"
               style={{ gap: '6px' }}
@@ -2821,6 +3064,7 @@ export default function App() {
               onQuickPayTransaction={handleQuickPayTransaction}
               onOpenMonthIncomeModal={openMonthIncomeModal}
               onOpenReportModal={() => setIsReportModalOpen(true)}
+              onCreateSimulatedPurchase={handleCreateSimulatedPurchase}
               onOpenCommitmentModal={() => {
                 setActiveRoute('commitments');
                 setExternalCommitmentModal(true);
@@ -2870,6 +3114,12 @@ export default function App() {
               onToggleTransactionStatus={handleToggleTransactionStatus}
               onToggleTransactionCdiReserve={handleToggleTransactionCdiReserve}
               onDeleteTransaction={handleDeleteTransaction}
+              onBatchUpdateTransactions={handleBatchUpdateTransactions}
+              onBatchDeleteTransactions={handleBatchDeleteTransactions}
+              onOpenAiAssistant={() => setIsAiAssistantOpen(true)}
+              onOpenGlobalSearch={(q) =>
+                setGlobalSearchState({ open: true, initialQuery: q || '' })
+              }
             />
           )}
 
@@ -2923,6 +3173,11 @@ export default function App() {
               onImportBackup={handleImportBackup}
               onResetToDemo={handleResetToDemo}
               onClearAllData={handleClearAllData}
+              snapshots={snapshots}
+              onCreateManualSnapshot={handleCreateManualSnapshot}
+              onRestoreSnapshot={(id) => handleRestoreSnapshot(id, false)}
+              onDeleteSnapshot={handleDeleteSnapshot}
+              onOpenAiAssistant={() => setIsAiAssistantOpen(true)}
               supabaseConfig={supabaseConfig}
               cloudSyncStatus={cloudSyncStatus}
               onSaveSupabaseConfig={handleSaveSupabaseConfig}
@@ -2938,6 +3193,14 @@ export default function App() {
       <div className={`fab-container ${fabOpen ? 'open' : ''}`}>
         {fabOpen && (
           <div className="fab-menu">
+            <button
+              onClick={() => {
+                setIsAiAssistantOpen(true);
+                setFabOpen(false);
+              }}
+            >
+              <i className="fa-solid fa-wand-magic-sparkles text-emerald"></i> Lançar com IA (Print, Foto ou PDF)
+            </button>
             {state.cards && state.cards.length > 0 ? (
               state.cards.slice(0, 3).map((card) => (
                 <button
@@ -2953,6 +3216,14 @@ export default function App() {
                 <i className="fa-solid fa-wallet"></i> Novo Gasto (PIX / Dinheiro)
               </button>
             )}
+            <button
+              onClick={() => {
+                setGlobalSearchState({ open: true, initialQuery: '' });
+                setFabOpen(false);
+              }}
+            >
+              <i className="fa-solid fa-magnifying-glass"></i> Busca Global em Todos os Meses
+            </button>
             <button
               onClick={() => {
                 setActiveRoute('extra-income');
@@ -3080,6 +3351,21 @@ export default function App() {
                 className="mobile-sheet-action primary"
                 onClick={() => {
                   setMobileQuickAddOpen(false);
+                  setIsAiAssistantOpen(true);
+                }}
+              >
+                <i className="fa-solid fa-wand-magic-sparkles"></i>
+                <div>
+                  <strong>Lançar com IA (Print, Foto ou PDF)</strong>
+                  <small>Converse e extraia comprovantes ou faturas</small>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                className="mobile-sheet-action"
+                onClick={() => {
+                  setMobileQuickAddOpen(false);
                   handleOpenNewTransaction('expense');
                 }}
               >
@@ -3164,7 +3450,7 @@ export default function App() {
         </div>
       )}
 
-      {/* BOTTOM SHEET MOBILE: MENU "MAIS" (CARTÕES, CASAL, METAS, CONFIGURAÇÕES & UTILIDADES) */}
+      {/* BOTTOM SHEET MOBILE: MENU "MAIS" */}
       {mobileMoreOpen && (
         <div
           className="modal-backdrop mobile-sheet-backdrop"
@@ -3263,1131 +3549,105 @@ export default function App() {
               >
                 <i className="fa-solid fa-download"></i> Backup .json
               </button>
-            </div>
-          </div>
-        </div>
-      )}
 
-      {/* MODAL GLOBAL: NOVA OU EDITAR DESPESA / RECEITA AVULSA */}
-      {txModal.open && (
-        <div
-          className="modal-backdrop"
-          onClick={() =>
-            setTxModal({ open: false, type: 'expense', editingId: null, commitmentId: null })
-          }
-        >
-          <div
-            className="modal-box lg"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="modal-header">
-              <h3>
-                <i
-                  className={`fa-solid ${txModal.editingId
-                      ? 'fa-pen-to-square text-emerald'
-                      : txForm.type === 'income'
-                        ? 'fa-arrow-trend-up text-emerald'
-                        : 'fa-credit-card'
-                    }`}
-                ></i>{' '}
-                {txModal.editingId
-                  ? 'Editar Lançamento Existente'
-                  : txForm.type === 'income'
-                    ? 'Nova Receita / Entrada no Mês'
-                    : 'Cadastrar Gasto (Cartão de Crédito / Pix)'}
-              </h3>
               <button
-                className="close-btn"
-                onClick={() =>
-                  setTxModal({ open: false, type: 'expense', editingId: null, commitmentId: null })
-                }
+                type="button"
+                className="btn btn-sm btn-outline"
+                onClick={handleForceAppUpdate}
               >
-                <i className="fa-solid fa-xmark"></i>
+                <i className="fa-solid fa-arrows-rotate"></i> Atualizar v{APP_DISPLAY_VERSION}
               </button>
-            </div>
-            <form onSubmit={handleSaveTransaction} className="modal-body">
-              {!txModal.editingId && (
-                <div
-                  style={{
-                    display: 'flex',
-                    gap: '8px',
-                    marginBottom: '12px',
-                    background: 'var(--bg-subtle)',
-                    padding: '4px',
-                    borderRadius: '10px'
-                  }}
-                >
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${txForm.type === 'expense' ? 'btn-primary' : 'btn-outline'}`}
-                    style={{ flex: 1, border: 'none' }}
-                    onClick={() =>
-                      setTxForm((prev) => ({
-                        ...prev,
-                        type: 'expense',
-                        category: CATEGORIES[0]?.id || 'moradia'
-                      }))
-                    }
-                  >
-                    <i className="fa-solid fa-arrow-trend-down"></i> Despesa / Gasto
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${txForm.type === 'income' ? 'btn-primary' : 'btn-outline'}`}
-                    style={{ flex: 1, border: 'none' }}
-                    onClick={() =>
-                      setTxForm((prev) => ({
-                        ...prev,
-                        type: 'income',
-                        category: INCOME_CATEGORIES[0]?.id || 'salario',
-                        paymentMethod: 'PIX'
-                      }))
-                    }
-                  >
-                    <i className="fa-solid fa-arrow-trend-up"></i> Receita / Entrada
-                  </button>
-                </div>
-              )}
-              {/* LINHA 1: DESCRIÇÃO (2fr) + VALOR COM MÁSCARA AUTOMÁTICA (1fr) */}
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: '2fr 1fr',
-                  gap: '12px',
-                  alignItems: 'end',
-                  marginBottom: '12px'
-                }}
-              >
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label htmlFor="tx-title">Descrição da Compra ou Conta *</label>
-                  <input
-                    id="tx-title"
-                    type="text"
-                    required
-                    placeholder={
-                      txForm.type === 'income'
-                        ? 'Ex: Salário, Freelance...'
-                        : 'Ex: Supermercado, Plano de Saúde, Farmácia...'
-                    }
-                    value={txForm.title}
-                    onChange={(e) => setTxForm({ ...txForm, title: e.target.value })}
-                  />
-                </div>
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label htmlFor="tx-amount">
-                    {txForm.installmentMode === 'indefinite'
-                      ? 'Valor Mensal Fixo (R$) *'
-                      : txForm.installmentMode === 'installment'
-                      ? txForm.installmentValueMode === 'monthly'
-                        ? 'Valor da Parcela (R$) *'
-                        : 'Valor Total (R$) *'
-                      : 'Valor (R$) *'}
-                  </label>
-                  <CurrencyInput
-                    id="tx-amount"
-                    required
-                    placeholder="0,00"
-                    value={txForm.amount}
-                    onChange={(e) => setTxForm({ ...txForm, amount: e.target.value })}
-                    style={{ fontWeight: 700, fontSize: '15px', color: 'var(--primary)' }}
-                  />
-                </div>
-              </div>
 
-              {/* LINHA 2: FORMA DE PAGAMENTO + CONDIÇÃO (À VISTA / PARCELADO / FIXA SEM FIM) LADO A LADO */}
-              {txForm.type === 'expense' ? (
-                <>
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: !txModal.editingId ? '1.15fr 1fr' : '1fr',
-                      gap: '12px',
-                      marginBottom: '10px'
-                    }}
-                  >
-                    <div className="form-group" style={{ marginBottom: 0 }}>
-                      <label htmlFor="tx-method">Forma de Pagamento</label>
-                      <div
-                        id="tx-method"
-                        style={{
-                          display: 'grid',
-                          gridTemplateColumns: 'repeat(4, 1fr)',
-                          gap: '6px'
-                        }}
-                      >
-                        {[
-                          { id: 'Cartão de Crédito', label: '💳 Cartão' },
-                          { id: 'PIX', label: '💠 PIX' },
-                          { id: 'Cartão de Débito', label: '💳 Débito' },
-                          { id: 'Boleto', label: '📄 Boleto' }
-                        ].map((m) => (
-                          <button
-                            key={m.id}
-                            type="button"
-                            className={`btn btn-sm ${
-                              txForm.paymentMethod === m.id ? 'btn-primary' : 'btn-outline'
-                            }`}
-                            style={{ padding: '7px 6px', fontSize: '12px' }}
-                            onClick={() => {
-                              if (m.id === 'Cartão de Crédito' && state.cards[0]) {
-                                handleSelectCardInTxModal(txForm.cardId || state.cards[0].id);
-                              }
-                              setTxForm((prev) => ({
-                                ...prev,
-                                paymentMethod: m.id
-                              }));
-                            }}
-                          >
-                            {m.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {!txModal.editingId && (
-                      <div className="form-group" style={{ marginBottom: 0 }}>
-                        <label>Frequência / Parcelamento</label>
-                        <div
-                          style={{
-                            display: 'grid',
-                            gridTemplateColumns: 'repeat(3, 1fr)',
-                            gap: '6px'
-                          }}
-                        >
-                          <button
-                            type="button"
-                            className={`btn btn-sm ${
-                              txForm.installmentMode === 'single' || !txForm.installmentMode
-                                ? 'btn-primary'
-                                : 'btn-outline'
-                            }`}
-                            style={{ padding: '7px 6px', fontSize: '12px' }}
-                            onClick={() =>
-                              setTxForm((prev) => ({
-                                ...prev,
-                                installmentMode: 'single',
-                                installmentsCount: 1
-                              }))
-                            }
-                          >
-                            À Vista (1x)
-                          </button>
-                          <button
-                            type="button"
-                            className={`btn btn-sm ${
-                              txForm.installmentMode === 'installment' ? 'btn-primary' : 'btn-outline'
-                            }`}
-                            style={{ padding: '7px 6px', fontSize: '12px' }}
-                            onClick={() =>
-                              setTxForm((prev) => ({
-                                ...prev,
-                                installmentMode: 'installment',
-                                installmentsCount:
-                                  Number(prev.installmentsCount) > 1 ? prev.installmentsCount : 2
-                              }))
-                            }
-                          >
-                            🔄 Parcelado
-                          </button>
-                          <button
-                            type="button"
-                            className={`btn btn-sm ${
-                              txForm.installmentMode === 'indefinite' ? 'btn-primary' : 'btn-outline'
-                            }`}
-                            style={{ padding: '7px 6px', fontSize: '12px' }}
-                            title="Para contas contínuas sem data final (ex: Plano de Saúde, Condomínio, Internet, Academia)"
-                            onClick={() =>
-                              setTxForm((prev) => ({
-                                ...prev,
-                                installmentMode: 'indefinite'
-                              }))
-                            }
-                          >
-                            ♾️ Fixa Mensal
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* FAIXA EXPANSÍVEL QUANDO PARCELADO OU FIXA CONTÍNUA */}
-                  {!txModal.editingId && txForm.installmentMode === 'indefinite' && (
-                    <div
-                      style={{
-                        background: 'var(--bg-subtle)',
-                        border: '1px solid var(--border-color)',
-                        borderRadius: '10px',
-                        padding: '8px 12px',
-                        marginBottom: '10px',
-                        fontSize: '12px',
-                        color: 'var(--primary)',
-                        fontWeight: 600
-                      }}
-                    >
-                      <i className="fa-solid fa-infinity"></i> Gasto recorrente contínuo (sem data para finalizar) — será gerado automaticamente todos os meses por{' '}
-                      <strong>{formatCurrency(txForm.amount || 0)}/mês</strong>.
-                    </div>
-                  )}
-
-                  {!txModal.editingId && txForm.installmentMode === 'installment' && (
-                    <div
-                      style={{
-                        background: 'var(--bg-subtle)',
-                        border: '1px solid var(--border-color)',
-                        borderRadius: '10px',
-                        padding: '9px 12px',
-                        marginBottom: '10px'
-                      }}
-                    >
-                      <div className="flex-between wrap" style={{ gap: '8px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                          <div style={{ display: 'flex', gap: '4px' }}>
-                            <button
-                              type="button"
-                              className={`btn btn-sm ${
-                                txForm.installmentValueMode === 'monthly' ? 'btn-soft' : 'btn-outline'
-                              }`}
-                              style={{ padding: '4px 8px', fontSize: '11.5px' }}
-                              onClick={() =>
-                                setTxForm((prev) => ({ ...prev, installmentValueMode: 'monthly' }))
-                              }
-                            >
-                              Valor Mensal
-                            </button>
-                            <button
-                              type="button"
-                              className={`btn btn-sm ${
-                                txForm.installmentValueMode !== 'monthly' ? 'btn-soft' : 'btn-outline'
-                              }`}
-                              style={{ padding: '4px 8px', fontSize: '11.5px' }}
-                              onClick={() =>
-                                setTxForm((prev) => ({ ...prev, installmentValueMode: 'total' }))
-                              }
-                            >
-                              Valor Total
-                            </button>
-                          </div>
-                          <label htmlFor="tx-inst-count" style={{ fontSize: '12px', margin: 0, fontWeight: 600 }}>
-                            Meses:
-                          </label>
-                          <select
-                            id="tx-inst-count"
-                            value={txForm.installmentsCount || 2}
-                            onChange={(e) =>
-                              setTxForm((prev) => ({
-                                ...prev,
-                                installmentsCount: Number(e.target.value)
-                              }))
-                            }
-                            style={{ padding: '4px 8px', fontSize: '12.5px', width: 'auto' }}
-                          >
-                            {Array.from({ length: 47 }, (_, i) => i + 2).map((n) => (
-                              <option key={n} value={n}>
-                                {n}x
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        {Number(txForm.amount) > 0 && (
-                          <div style={{ fontSize: '12px', color: 'var(--primary)', fontWeight: 600 }}>
-                            {(() => {
-                              const count = txForm.installmentsCount || 2;
-                              const totalCalc =
-                                txForm.installmentValueMode === 'monthly'
-                                  ? Number((Number(txForm.amount) * count).toFixed(2))
-                                  : Number(txForm.amount);
-                              const sched = generateInstallmentSchedule(
-                                totalCalc,
-                                count,
-                                txForm.dueDate
-                              );
-                              const lastDue = sched[sched.length - 1]?.dueDate;
-                              return (
-                                <>
-                                  <i className="fa-solid fa-calendar-check"></i>{' '}
-                                  {sched.length}x de {formatCurrency(sched[0]?.amount)} (Total:{' '}
-                                  {formatCurrency(totalCalc)}) · Até{' '}
-                                  {getMonthLabel((lastDue || '').slice(0, 7))}
-                                </>
-                              );
-                            })()}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* BLOCO UNIFICADO DO CARTÃO OU PAGAMENTO DIRETO */}
-                  {txForm.paymentMethod === 'Cartão de Crédito' ? (
-                    <div
-                      style={{
-                        background: 'var(--bg-subtle)',
-                        border: '1px solid var(--border-color)',
-                        borderRadius: '12px',
-                        padding: '10px 12px',
-                        marginBottom: '10px'
-                      }}
-                    >
-                      <div className="form-grid-2" style={{ marginBottom: '8px' }}>
-                        <div className="form-group" style={{ marginBottom: 0 }}>
-                          <label htmlFor="tx-card">Qual Cartão? *</label>
-                          <select
-                            id="tx-card"
-                            value={txForm.cardId}
-                            onChange={(e) => handleSelectCardInTxModal(e.target.value)}
-                          >
-                            {state.cards.map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.name} (Fecha dia {c.closingDay})
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div className="form-group" style={{ marginBottom: 0 }}>
-                          <label htmlFor="tx-purchase-date">Data da Compra *</label>
-                          <input
-                            id="tx-purchase-date"
-                            type="date"
-                            required
-                            value={txForm.purchaseDate || txForm.dueDate}
-                            onChange={(e) => {
-                              const newPurchaseDate = e.target.value;
-                              const chosen =
-                                state.cards.find((c) => c.id === txForm.cardId) || state.cards[0];
-                              const calc = computeCardInvoiceDueDate(newPurchaseDate, chosen);
-                              setTxForm((prev) => ({
-                                ...prev,
-                                purchaseDate: newPurchaseDate,
-                                dueDate: calc.dueDate,
-                                fundedMonth: calc.purchaseYm
-                              }));
-                            }}
-                          />
-                        </div>
-                      </div>
-
-                      <div
-                        className="flex-between wrap"
-                        style={{
-                          paddingTop: '8px',
-                          borderTop: '1px dashed var(--border-color)',
-                          gap: '8px',
-                          fontSize: '12px'
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <i
-                            className="fa-solid fa-calendar-day"
-                            style={{ color: selectedCardInModal?.color || 'var(--primary)' }}
-                          ></i>
-                          <span>
-                            Fatura vence em <strong>{formatDateBR(txForm.dueDate)}</strong>
-                            {selectedCardInModal &&
-                              computeCardInvoiceDueDate(
-                                txForm.purchaseDate || txForm.dueDate,
-                                selectedCardInModal
-                              ).isAfterClosing && (
-                                <span style={{ color: 'var(--primary)', fontWeight: 700 }}>
-                                  {' '}(Mês seguinte · após dia {selectedCardInModal.closingDay})
-                                </span>
-                              )}
-                          </span>
-                          <input
-                            id="tx-date"
-                            type="date"
-                            aria-label="Vencimento da Fatura"
-                            value={txForm.dueDate}
-                            onChange={(e) => setTxForm({ ...txForm, dueDate: e.target.value })}
-                            style={{
-                              width: '28px',
-                              height: '24px',
-                              padding: '0 4px',
-                              border: 'none',
-                              background: 'transparent',
-                              cursor: 'pointer'
-                            }}
-                            title="Ajustar data de vencimento manualmente"
-                          />
-                        </div>
-
-                        <label className="checkbox-inline" htmlFor="tx-cdi-reserve" style={{ margin: 0 }}>
-                          <input
-                            id="tx-cdi-reserve"
-                            type="checkbox"
-                            checked={Boolean(txForm.alreadyFundedInCdi)}
-                            onChange={(e) => {
-                              const checked = e.target.checked;
-                              const pYm = (txForm.purchaseDate || txForm.dueDate || state.selectedMonth).slice(0, 7);
-                              setTxForm((prev) => ({
-                                ...prev,
-                                alreadyFundedInCdi: checked,
-                                fundedMonth: checked ? pYm : ''
-                              }));
-                            }}
-                          />
-                          <span>
-                            <strong>💰 Já guardado no CDI</strong>
-                          </span>
-                        </label>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="form-grid-3" style={{ marginBottom: '10px' }}>
-                      <div className="form-group" style={{ marginBottom: 0 }}>
-                        <label htmlFor="tx-purchase-date-direct">Data do Gasto / Compra *</label>
-                        <input
-                          id="tx-purchase-date-direct"
-                          type="date"
-                          required
-                          value={txForm.purchaseDate || txForm.dueDate}
-                          onChange={(e) => {
-                            const nextPurchase = e.target.value;
-                            setTxForm((prev) => ({
-                              ...prev,
-                              purchaseDate: nextPurchase,
-                              dueDate:
-                                !prev.dueDate || prev.dueDate === prev.purchaseDate
-                                  ? nextPurchase
-                                  : prev.dueDate
-                            }));
-                          }}
-                        />
-                      </div>
-                      <div className="form-group" style={{ marginBottom: 0 }}>
-                        <label htmlFor="tx-date">Vencimento / Pagamento *</label>
-                        <input
-                          id="tx-date"
-                          type="date"
-                          required
-                          value={txForm.dueDate}
-                          onChange={(e) => setTxForm({ ...txForm, dueDate: e.target.value })}
-                        />
-                      </div>
-                      <div className="form-group" style={{ marginBottom: 0 }}>
-                        <label htmlFor="tx-paidby-direct">Quem Pagou? *</label>
-                        <select
-                          id="tx-paidby-direct"
-                          value={txForm.paidBy}
-                          onChange={(e) => setTxForm({ ...txForm, paidBy: e.target.value })}
-                        >
-                          <option value="partner1">{state.couple.partner1Name}</option>
-                          <option value="partner2">{state.couple.partner2Name}</option>
-                        </select>
-                      </div>
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="form-group" style={{ marginBottom: '10px' }}>
-                  <label htmlFor="tx-date">Data do Recebimento *</label>
-                  <input
-                    id="tx-date"
-                    type="date"
-                    required
-                    value={txForm.dueDate}
-                    onChange={(e) => setTxForm({ ...txForm, dueDate: e.target.value })}
-                  />
-                </div>
-              )}
-
-              {/* CATEGORIA (COM ATALHO + NOVA / EDITAR), DIVISÃO E SITUAÇÃO EM 1 LINHA LARGA */}
-              {quickCatEditor && txForm.type === 'expense' && (
-                <div
-                  style={{
-                    background: 'var(--bg-subtle)',
-                    border: '1px solid var(--primary)',
-                    borderRadius: '10px',
-                    padding: '8px 10px',
-                    marginBottom: '10px',
-                    display: 'flex',
-                    gap: '8px',
-                    alignItems: 'center',
-                    flexWrap: 'wrap'
-                  }}
-                >
-                  <input
-                    id="quick-cat-name"
-                    type="text"
-                    aria-label="Nome da categoria"
-                    placeholder="Nome da categoria (ex: Pets, Academia...)"
-                    value={quickCatEditor.name}
-                    onChange={(e) =>
-                      setQuickCatEditor({ ...quickCatEditor, name: e.target.value })
-                    }
-                    style={{ flex: 1, minWidth: '160px', padding: '5px 8px', fontSize: '12.5px' }}
-                  />
-                  <input
-                    id="quick-cat-color"
-                    type="color"
-                    aria-label="Cor da categoria"
-                    value={quickCatEditor.color || '#3b82f6'}
-                    onChange={(e) =>
-                      setQuickCatEditor({ ...quickCatEditor, color: e.target.value })
-                    }
-                    style={{ width: '36px', height: '32px', padding: '2px' }}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    onClick={() => {
-                      if (!quickCatEditor.name.trim()) return;
-                      handleSaveCategory(quickCatEditor);
-                      setQuickCatEditor(null);
-                    }}
-                  >
-                    Salvar Categoria
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-outline"
-                    onClick={() => setQuickCatEditor(null)}
-                  >
-                    Cancelar
-                  </button>
-                </div>
-              )}
-
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: '1.35fr 1.15fr 0.9fr',
-                  gap: '12px'
-                }}
-              >
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <div className="flex-between" style={{ marginBottom: '4px' }}>
-                    <label htmlFor="tx-cat" style={{ margin: 0 }}>Categoria</label>
-                    {txForm.type === 'expense' && (
-                      <div style={{ display: 'flex', gap: '8px' }}>
-                        <button
-                          type="button"
-                          className="btn-link"
-                          style={{ fontSize: '11px' }}
-                          onClick={() =>
-                            setQuickCatEditor({
-                              id: '',
-                              name: '',
-                              icon: 'fa-tags',
-                              color: '#3b82f6',
-                              isNew: true
-                            })
-                          }
-                        >
-                          + Nova
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-link"
-                          style={{ fontSize: '11px' }}
-                          onClick={() => {
-                            const curr = activeCategories.find((c) => c.id === txForm.category);
-                            if (curr) setQuickCatEditor({ ...curr, isNew: false });
-                          }}
-                        >
-                          ✏️ Editar
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                  <select
-                    id="tx-cat"
-                    value={txForm.category}
-                    onChange={(e) => setTxForm({ ...txForm, category: e.target.value })}
-                  >
-                    {(txForm.type === 'income' ? INCOME_CATEGORIES : activeCategories).map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label htmlFor="tx-owner">
-                    {txForm.type === 'income' ? 'Quem recebeu?' : 'Divisão'}
-                  </label>
-                  <select
-                    id="tx-owner"
-                    value={txForm.owner}
-                    onChange={(e) => setTxForm({ ...txForm, owner: e.target.value })}
-                  >
-                    {txForm.type !== 'income' && (
-                      <option value="joint">🏠 Casal (Conjunto)</option>
-                    )}
-                    <option value="partner1">👤 {state.couple.partner1Name}</option>
-                    <option value="partner2">👤 {state.couple.partner2Name}</option>
-                  </select>
-                </div>
-
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label htmlFor="tx-status">Situação</label>
-                  <select
-                    id="tx-status"
-                    value={txForm.status}
-                    onChange={(e) => setTxForm({ ...txForm, status: e.target.value })}
-                  >
-                    <option value="pending">
-                      {txForm.type === 'income'
-                        ? '⏳ A Receber'
-                        : txForm.paymentMethod === 'Cartão de Crédito'
-                        ? '💳 Na Fatura'
-                        : '⏳ Pendente'}
-                    </option>
-                    <option value="paid">
-                      {txForm.type === 'income' ? '✅ Recebido' : '✅ Quitado'}
-                    </option>
-                  </select>
-                </div>
-              </div>
-
-              {txModal.editingId && txModal.commitmentId && (
-                <div className="form-group" style={{ marginTop: '10px' }}>
-                  <label className="checkbox-label" htmlFor="tx-propagate-comm">
-                    <input
-                      id="tx-propagate-comm"
-                      type="checkbox"
-                      checked={Boolean(txForm.propagateToPendingInstallments)}
-                      onChange={(e) =>
-                        setTxForm({
-                          ...txForm,
-                          propagateToPendingInstallments: e.target.checked
-                        })
-                      }
-                    />
-                    <span>
-                      Propagar descrição, categoria, cartão e divisão para as demais parcelas
-                      pendentes deste parcelamento
-                    </span>
-                  </label>
-                </div>
-              )}
-
-              <div className="modal-footer">
+              {!pwaEnv.isMobileDevice && layoutPref === 'mobile' && (
                 <button
                   type="button"
-                  className="btn btn-outline"
-                  onClick={() =>
-                    setTxModal({
-                      open: false,
-                      type: 'expense',
-                      editingId: null,
-                      commitmentId: null
-                    })
-                  }
+                  className="btn btn-sm btn-primary"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    handleSetLayoutPref('desktop');
+                  }}
                 >
-                  Cancelar
+                  <i className="fa-solid fa-desktop"></i> Voltar p/ Visão PC
                 </button>
-                <button type="submit" className="btn btn-primary">
-                  <i className="fa-solid fa-check"></i>{' '}
-                  {txModal.editingId ? 'Salvar Alterações' : 'Salvar Gasto'}
-                </button>
-              </div>
-            </form>
+              )}
+            </div>
           </div>
         </div>
       )}
 
-      {/* MODAL CENTRAL DE RELATÓRIOS MENSAL E ANUAL (PDF / IMPRESSÃO) */}
+      {/* MODAIS GLOBAIS EXTRAÍDOS */}
+      <TransactionModal
+        state={state}
+        txModal={txModal}
+        setTxModal={setTxModal}
+        txForm={txForm}
+        setTxForm={setTxForm}
+        activeCategories={activeCategories}
+        quickCatEditor={quickCatEditor}
+        setQuickCatEditor={setQuickCatEditor}
+        onSelectCardInTxModal={handleSelectCardInTxModal}
+        onSaveCategory={handleSaveCategory}
+        onSaveTransaction={handleSaveTransaction}
+      />
+
+      <MonthIncomeModal
+        isOpen={isMonthIncomeModalOpen}
+        state={state}
+        monthIncomeForm={monthIncomeForm}
+        setMonthIncomeForm={setMonthIncomeForm}
+        onSave={handleSaveMonthIncome}
+        onClose={() => setIsMonthIncomeModalOpen(false)}
+      />
+
+      <PwaGuideModal
+        isOpen={isPwaGuideModalOpen}
+        pwaEnv={pwaEnv}
+        showToast={showToast}
+        onClose={() => setIsPwaGuideModalOpen(false)}
+      />
+
+      {globalSearchState.open && (
+        <Suspense fallback={null}>
+          <GlobalSearchModal
+            state={state}
+            initialQuery={globalSearchState.initialQuery}
+            onSelectResult={handleJumpToSearchResult}
+            onClose={() => setGlobalSearchState({ open: false, initialQuery: '' })}
+          />
+        </Suspense>
+      )}
+
       {isReportModalOpen && (
         <Suspense fallback={null}>
           <ReportPrintModal state={state} onClose={() => setIsReportModalOpen(false)} />
         </Suspense>
       )}
 
-      {/* MODAL: DEFINIR RENDA ESPECÍFICA DO MÊS */}
-      {isMonthIncomeModalOpen && (
-        <div
-          className="modal-backdrop"
-          onClick={() => setIsMonthIncomeModalOpen(false)}
-        >
-          <div
-            className="modal-box lg"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="modal-header">
-              <h3>
-                <i className="fa-solid fa-money-bill-wave text-emerald"></i> Renda de{' '}
-                {getMonthLabel(state.selectedMonth)}
-              </h3>
-              <button
-                className="close-btn"
-                onClick={() => setIsMonthIncomeModalOpen(false)}
-              >
-                <i className="fa-solid fa-xmark"></i>
-              </button>
-            </div>
-            <form onSubmit={handleSaveMonthIncome} className="modal-body">
-              <p style={{ fontSize: '13px', color: 'var(--text-secondary)', margin: 0 }}>
-                Defina quanto você e seu cônjuge receberam em{' '}
-                <strong>{getMonthLabel(state.selectedMonth)}</strong>. Esta alteração se aplica{' '}
-                <strong>apenas a este mês</strong>, mantendo intacto o histórico dos outros meses.
-              </p>
-
-              <div className="form-grid-2">
-                <div className="form-group">
-                  <label htmlFor="m-p1-inc">
-                    Salário de {state.couple.partner1Name} (R$) *
-                  </label>
-                  <CurrencyInput
-                    id="m-p1-inc"
-                    required
-                    placeholder="6.500,00"
-                    value={monthIncomeForm.partner1Income}
-                    onChange={(e) =>
-                      setMonthIncomeForm({
-                        ...monthIncomeForm,
-                        partner1Income: e.target.value
-                      })
-                    }
-                  />
-                </div>
-                <div className="form-group">
-                  <label htmlFor="m-p2-inc">
-                    Salário de {state.couple.partner2Name} (R$) *
-                  </label>
-                  <CurrencyInput
-                    id="m-p2-inc"
-                    required
-                    placeholder="5.500,00"
-                    value={monthIncomeForm.partner2Income}
-                    onChange={(e) =>
-                      setMonthIncomeForm({
-                        ...monthIncomeForm,
-                        partner2Income: e.target.value
-                      })
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className="form-group">
-                <label htmlFor="m-don-inc">
-                  Doações Esporádicas / Especiais deste Mês (R$)
-                </label>
-                <CurrencyInput
-                  id="m-don-inc"
-                  placeholder="0,00"
-                  value={monthIncomeForm.donationAmount}
-                  onChange={(e) =>
-                    setMonthIncomeForm({
-                      ...monthIncomeForm,
-                      donationAmount: e.target.value
-                    })
-                  }
-                />
-              </div>
-
-              {/* SIMULAÇÃO EM TEMPO REAL DAS PRIMÍCIAS DESTE MÊS */}
-              {(() => {
-                const ym = state.selectedMonth;
-                const p1 = Number(monthIncomeForm.partner1Income) || 0;
-                const p2 = Number(monthIncomeForm.partner2Income) || 0;
-                const don = Number(monthIncomeForm.donationAmount) || 0;
-                const tithePct = state.couple.titheEnabled
-                  ? Number(state.couple.tithePercent ?? 10)
-                  : 0;
-                const p1Off = state.couple.titheEnabled
-                  ? Number(state.couple.partner1OfferingPercent ?? 5)
-                  : 0;
-                const p2Off = state.couple.titheEnabled
-                  ? Number(state.couple.partner2OfferingPercent ?? 5)
-                  : 0;
-
-                const monthExtras = (state.extraIncomes || []).filter((i) => i.date?.startsWith(ym));
-                const p1Extra = state.couple.includeExtraInTithe
-                  ? monthExtras
-                    .filter(
-                      (i) =>
-                        i.owner === 'partner1' &&
-                        i.status === 'received' &&
-                        i.applyTitheAndOffering !== false
-                    )
-                    .reduce((a, i) => a + Number(i.amount || 0), 0)
-                  : 0;
-                const p2Extra = state.couple.includeExtraInTithe
-                  ? monthExtras
-                    .filter(
-                      (i) =>
-                        i.owner === 'partner2' &&
-                        i.status === 'received' &&
-                        i.applyTitheAndOffering !== false
-                    )
-                    .reduce((a, i) => a + Number(i.amount || 0), 0)
-                  : 0;
-                const totalExtraM = p1Extra + p2Extra;
-
-                const p1TitheTotal = Number((((p1 + p1Extra) * (tithePct + p1Off)) / 100).toFixed(2));
-                const p2TitheTotal = Number((((p2 + p2Extra) * (tithePct + p2Off)) / 100).toFixed(2));
-                const totalIncomeM = p1 + p2 + totalExtraM;
-                const totalTitheDon = Number((p1TitheTotal + p2TitheTotal + don).toFixed(2));
-                const netIncomeM = totalIncomeM - totalTitheDon;
-
-                return (
-                  <div className="installment-plan-box" style={{ background: 'var(--bg-subtle)' }}>
-                    <div
-                      style={{
-                        fontWeight: 700,
-                        fontSize: '12px',
-                        marginBottom: '8px',
-                        color: 'var(--text-main)'
-                      }}
-                    >
-                      <i className="fa-solid fa-calculator text-emerald"></i> Simulação de Primícias em{' '}
-                      {getMonthLabel(state.selectedMonth)}:
-                    </div>
-                    <div className="form-grid-3">
-                      <div className="preview-pill">
-                        <span>Renda Total (Salários{totalExtraM > 0 ? ' + Extras' : ''})</span>
-                        <strong className="text-emerald">{formatCurrency(totalIncomeM)}</strong>
-                      </div>
-                      <div className="preview-pill">
-                        <span>Dízimo + Oferta Casal</span>
-                        <strong style={{ color: '#059669' }}>{formatCurrency(totalTitheDon)}</strong>
-                        <small>
-                          10% + {p1Off}% / {p2Off}%
-                        </small>
-                      </div>
-                      <div className="preview-pill">
-                        <span>Sobra Líquida</span>
-                        <strong className="text-emerald">{formatCurrency(netIncomeM)}</strong>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              <div className="modal-footer">
-                <button
-                  type="button"
-                  className="btn btn-outline"
-                  onClick={() => setIsMonthIncomeModalOpen(false)}
-                >
-                  Cancelar
-                </button>
-                <button type="submit" className="btn btn-primary">
-                  <i className="fa-solid fa-check"></i> Salvar Renda de{' '}
-                  {getMonthLabel(state.selectedMonth)}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {isAiAssistantOpen && (
+        <Suspense fallback={null}>
+          <AiAssistantModal
+            state={state}
+            onSaveSharedAiConfig={handleSaveSharedAiConfig}
+            onApplyAiCommitPayload={handleApplyAiCommitPayload}
+            onClose={() => setIsAiAssistantOpen(false)}
+          />
+        </Suspense>
       )}
 
-      {/* MODAL VISUAL: PASSO A PASSO PARA INSTALAR NO IPHONE (SAFARI) & CELULAR */}
-      {isPwaGuideModalOpen && (
-        <div className="modal-backdrop" onClick={() => setIsPwaGuideModalOpen(false)}>
-          <div
-            className="modal-box"
-            style={{ maxWidth: '500px', width: '94%' }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="modal-header">
-              <h3>
-                <i className="fa-brands fa-apple"></i> Instalar FinanPro! no iPhone / Celular
-              </h3>
-              <button className="close-btn" onClick={() => setIsPwaGuideModalOpen(false)}>
-                <i className="fa-solid fa-xmark"></i>
-              </button>
-            </div>
-
-            <div className="modal-body">
-              {pwaEnv.isInAppBrowser && (
-                <div
-                  style={{
-                    padding: '12px 14px',
-                    borderRadius: '12px',
-                    background: '#fef3c7',
-                    color: '#92400e',
-                    border: '1px solid #f59e0b',
-                    marginBottom: '14px',
-                    fontSize: '13px'
-                  }}
-                >
-                  <strong>⚠️ Você abriu por dentro do WhatsApp / Rede Social!</strong>
-                  <p style={{ margin: '4px 0 8px 0', fontSize: '12.5px' }}>
-                    O navegador interno bloqueia a instalação. Toque no ícone do{' '}
-                    <strong>Safari (bússola)</strong> no canto inferior direito ou copie o link abaixo
-                    e cole no <strong>Safari</strong>:
-                  </p>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    onClick={() => {
-                      if (navigator.clipboard && window.location?.href) {
-                        navigator.clipboard.writeText(window.location.href);
-                        showToast('Link copiado! Agora abra o Safari e cole no endereço.');
-                      }
-                    }}
-                  >
-                    <i className="fa-regular fa-copy"></i> Copiar Link p/ Abrir no Safari
-                  </button>
-                </div>
-              )}
-
-              <p style={{ fontSize: '13.5px', color: 'var(--text-secondary)', marginBottom: '14px' }}>
-                No <strong>iPhone (iOS)</strong>, a Apple faz a instalação direto pelo menu do{' '}
-                <strong>Safari</strong> em 3 toques rápidos:
-              </p>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '12px',
-                    padding: '12px',
-                    borderRadius: '12px',
-                    background: 'var(--bg-subtle)',
-                    border: '1px solid var(--border-color)'
-                  }}
-                >
-                  <div
-                    style={{
-                      width: '38px',
-                      height: '38px',
-                      borderRadius: '10px',
-                      background: 'var(--primary)',
-                      color: '#fff',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      fontWeight: 800,
-                      flexShrink: 0
-                    }}
-                  >
-                    1
-                  </div>
-                  <div style={{ fontSize: '13px' }}>
-                    Abra este site no <strong>Safari</strong> e toque no botão{' '}
-                    <strong>Compartilhar</strong>{' '}
-                    <span
-                      style={{
-                        display: 'inline-block',
-                        padding: '1px 7px',
-                        borderRadius: '6px',
-                        background: 'var(--bg-card)',
-                        border: '1px solid var(--border-color)',
-                        fontWeight: 700
-                      }}
-                    >
-                      <i className="fa-solid fa-arrow-up-from-bracket text-emerald"></i>
-                    </span>{' '}
-                    (quadradinho com seta para cima na barra do Safari).
-                  </div>
-                </div>
-
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '12px',
-                    padding: '12px',
-                    borderRadius: '12px',
-                    background: 'var(--bg-subtle)',
-                    border: '1px solid var(--border-color)'
-                  }}
-                >
-                  <div
-                    style={{
-                      width: '38px',
-                      height: '38px',
-                      borderRadius: '10px',
-                      background: 'var(--primary)',
-                      color: '#fff',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      fontWeight: 800,
-                      flexShrink: 0
-                    }}
-                  >
-                    2
-                  </div>
-                  <div style={{ fontSize: '13px' }}>
-                    Role a lista de opções para cima e toque em{' '}
-                    <strong>
-                      <i className="fa-regular fa-square-plus text-emerald"></i> Adicionar à Tela de
-                      Início
-                    </strong>
-                    .
-                  </div>
-                </div>
-
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '12px',
-                    padding: '12px',
-                    borderRadius: '12px',
-                    background: 'var(--bg-subtle)',
-                    border: '1px solid var(--border-color)'
-                  }}
-                >
-                  <div
-                    style={{
-                      width: '38px',
-                      height: '38px',
-                      borderRadius: '10px',
-                      background: 'var(--primary)',
-                      color: '#fff',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      fontWeight: 800,
-                      flexShrink: 0
-                    }}
-                  >
-                    3
-                  </div>
-                  <div style={{ fontSize: '13px' }}>
-                    Confirme tocando em <strong>Adicionar</strong> no canto superior direito. Pronto!
-                    O ícone verde do <strong>FinanPro!</strong> aparecerá junto com seus aplicativos!
-                  </div>
-                </div>
-              </div>
-
-              {!pwaEnv.isIOS && (
-                <p
-                  style={{
-                    marginTop: '12px',
-                    fontSize: '12px',
-                    color: 'var(--text-muted)',
-                    background: 'var(--bg-subtle)',
-                    padding: '8px 10px',
-                    borderRadius: '8px'
-                  }}
-                >
-                  <i className="fa-brands fa-android text-emerald"></i> <strong>No Android:</strong>{' '}
-                  toque nos 3 pontinhos <strong>⋮</strong> do Chrome e escolha{' '}
-                  <strong>&quot;Instalar aplicativo&quot;</strong> ou{' '}
-                  <strong>&quot;Adicionar à tela inicial&quot;</strong>.
-                </p>
-              )}
-
-              <div className="modal-footer" style={{ marginTop: '16px' }}>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  style={{ width: '100%' }}
-                  onClick={() => setIsPwaGuideModalOpen(false)}
-                >
-                  Entendi! Vou adicionar agora
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TOAST DE FEEDBACK */}
+      {/* TOAST DE FEEDBACK COM BOTÃO DE DESFAZER (UNDO) */}
       {toast && (
         <div className="toast-notification">
           <i className="fa-solid fa-circle-check"></i>
-          <span>{toast}</span>
+          <span>{typeof toast === 'string' ? toast : toast.message}</span>
+          {toast.undoSnapshotId && (
+            <button
+              type="button"
+              className="toast-undo-btn"
+              onClick={() => handleRestoreSnapshot(toast.undoSnapshotId, true)}
+            >
+              <i className="fa-solid fa-rotate-left"></i> Desfazer
+            </button>
+          )}
         </div>
       )}
     </div>

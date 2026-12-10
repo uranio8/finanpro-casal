@@ -3,6 +3,7 @@ import { THEMES } from '../data/initialState';
 import { formatCurrency, getCategories } from '../utils/formatters';
 import CurrencyInput from './CurrencyInput';
 import { SUPABASE_SQL_SETUP, isSupabaseConfigured } from '../utils/supabaseSync';
+import { SUPABASE_AI_EDGE_FUNCTION_TEMPLATE } from '../utils/aiCopilotService';
 
 const CATEGORY_ICONS = [
   'fa-tags',
@@ -35,6 +36,11 @@ export default function SettingsView({
   onImportBackup,
   onResetToDemo,
   onClearAllData,
+  snapshots = [],
+  onCreateManualSnapshot,
+  onRestoreSnapshot,
+  onDeleteSnapshot,
+  onOpenAiAssistant,
   supabaseConfig,
   cloudSyncStatus,
   onSaveSupabaseConfig,
@@ -53,6 +59,7 @@ export default function SettingsView({
     autoSync: supabaseConfig?.autoSync !== false
   });
   const [showSqlGuide, setShowSqlGuide] = useState(false);
+  const [showAiEdgeGuide, setShowAiEdgeGuide] = useState(false);
   const [importError, setImportError] = useState(null);
 
   const [coupleForm, setCoupleForm] = useState({
@@ -463,6 +470,81 @@ export default function SettingsView({
               </button>
             </div>
           </div>
+
+          {/* PONTOS DE RESTAURAÇÃO AUTOMÁTICOS (ROLLBACK / DESFAZER) */}
+          <div className="snapshots-panel">
+            <div className="flex-between wrap" style={{ gap: '8px', marginBottom: '10px' }}>
+              <div>
+                <strong style={{ fontSize: '13.5px' }}>
+                  <i className="fa-solid fa-clock-rotate-left text-emerald"></i> Pontos de Restauração Automáticos ({snapshots.length})
+                </strong>
+                <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: 0 }}>
+                  Salvos automaticamente antes de exclusões, ações em lote ou importações
+                </p>
+              </div>
+              {onCreateManualSnapshot && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-soft"
+                  onClick={onCreateManualSnapshot}
+                >
+                  <i className="fa-solid fa-bookmark text-emerald"></i> Criar Ponto Agora
+                </button>
+              )}
+            </div>
+
+            {snapshots.length === 0 ? (
+              <div style={{ fontSize: '12px', color: 'var(--text-muted)', padding: '8px 0' }}>
+                Nenhum ponto de restauração salvo ainda nesta sessão.
+              </div>
+            ) : (
+              <div className="snapshots-list">
+                {snapshots.map((snap) => {
+                  const dt = snap.createdAt ? new Date(snap.createdAt) : null;
+                  const dtLabel = dt
+                    ? dt.toLocaleString('pt-BR', {
+                        day: '2-digit',
+                        month: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit'
+                      })
+                    : '';
+                  return (
+                    <div key={snap.id} className="snapshot-row">
+                      <div className="snapshot-info">
+                        <strong>{snap.label}</strong>
+                        <small>
+                          {dtLabel} · {snap.txCount} lançamentos · {snap.commitmentsCount} contratos
+                        </small>
+                      </div>
+                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                        {onRestoreSnapshot && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline"
+                            onClick={() => onRestoreSnapshot(snap.id)}
+                          >
+                            <i className="fa-solid fa-rotate-left"></i> Restaurar
+                          </button>
+                        )}
+                        {onDeleteSnapshot && (
+                          <button
+                            type="button"
+                            className="icon-btn danger"
+                            title="Remover este ponto de restauração"
+                            aria-label={`Remover ponto ${snap.label}`}
+                            onClick={() => onDeleteSnapshot(snap.id)}
+                          >
+                            <i className="fa-solid fa-trash"></i>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -642,6 +724,19 @@ export default function SettingsView({
             </p>
           </div>
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            {onOpenAiAssistant && (
+              <button type="button" className="btn btn-sm btn-soft" onClick={onOpenAiAssistant}>
+                <i className="fa-solid fa-wand-magic-sparkles text-emerald"></i> Abrir &amp; Configurar Assistente IA
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm btn-outline"
+              onClick={() => setShowAiEdgeGuide((prev) => !prev)}
+            >
+              <i className="fa-solid fa-robot"></i>{' '}
+              {showAiEdgeGuide ? 'Ocultar Edge Function IA' : 'Edge Function IA (Opcional)'}
+            </button>
             {onInstallPwa && (
               <button type="button" className="btn btn-sm btn-soft" onClick={onInstallPwa}>
                 <i className="fa-solid fa-mobile-screen-button text-emerald"></i> Instalar App no
@@ -658,6 +753,43 @@ export default function SettingsView({
             </button>
           </div>
         </div>
+
+        {showAiEdgeGuide && (
+          <div
+            className="installment-plan-box"
+            style={{ marginBottom: '16px', background: 'var(--bg-main)' }}
+          >
+            <div className="flex-between wrap" style={{ marginBottom: '8px' }}>
+              <strong>
+                <i className="fa-solid fa-wand-magic-sparkles text-emerald"></i> Edge Function Opcional p/ Proxy Gemini no Supabase (com CORS Completo):
+              </strong>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => {
+                  if (navigator.clipboard) {
+                    navigator.clipboard.writeText(SUPABASE_AI_EDGE_FUNCTION_TEMPLATE);
+                  }
+                }}
+              >
+                <i className="fa-regular fa-copy"></i> Copiar Edge Function
+              </button>
+            </div>
+            <pre
+              style={{
+                padding: '10px',
+                borderRadius: '8px',
+                background: '#0f172a',
+                color: '#e2e8f0',
+                fontSize: '11px',
+                overflowX: 'auto',
+                margin: 0
+              }}
+            >
+              {SUPABASE_AI_EDGE_FUNCTION_TEMPLATE}
+            </pre>
+          </div>
+        )}
 
         {showSqlGuide && (
           <div

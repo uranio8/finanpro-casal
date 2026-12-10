@@ -1230,7 +1230,74 @@ export function computeAnnualCashFlow(state, cashFlowYear, cashFlowFilter = 'all
       }
     }
 
-    return { label, ym, sum: Number(sum.toFixed(2)) };
+    // Receita projetada do mês (Salários efetivos + Renda Extra líquida recebida + Receitas avulsas)
+    const effIncome = getEffectiveMonthIncome(state, ym);
+    let baseSal = effIncome.partner1Income + effIncome.partner2Income;
+    if (ownerFilter === 'partner1') baseSal = effIncome.partner1Income;
+    if (ownerFilter === 'partner2') baseSal = effIncome.partner2Income;
+    if (ownerFilter === 'joint') baseSal = effIncome.partner1Income + effIncome.partner2Income;
+
+    const extraNet = getMonthlyExtraNetSummary(state, ym, ownerFilter);
+    const adhocInc = filteredTransactions
+      .filter((t) => t.type === 'income' && t.dueDate && t.dueDate.startsWith(ym) && !isAutoSalaryTransaction(t))
+      .reduce((acc, t) => acc + Number(t.amount || 0), 0);
+
+    const projectedIncome = Number((baseSal + extraNet.totalReceivedNet + adhocInc).toFixed(2));
+    const cdiSummary = getMonthlyCdiReserveSummary(transactions, ym, ownerFilter);
+    const cleanSum = Number(sum.toFixed(2));
+    const projectedFreeBalance = Number(
+      (projectedIncome - cleanSum + cdiSummary.netBudgetDelta).toFixed(2)
+    );
+
+    // Marcos de Alívio de Caixa: parcelamentos com data final neste mês (liberam caixa a partir do próximo mês)
+    const endingCommitments = commitments
+      .filter((c) => {
+        if (!c || c.isIndefinite || c.active === false) return false;
+        const cOwner = c.owner || 'joint';
+        if (ownerFilter !== 'all' && cOwner !== ownerFilter) return false;
+        const linked = transactions
+          .filter((t) => t.commitmentId === c.id && t.installmentNumber > 0 && t.dueDate)
+          .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+        const lastTx = linked[linked.length - 1];
+        const effectiveEndYm = (lastTx?.dueDate || c.endDate || '').slice(0, 7);
+        return effectiveEndYm === ym;
+      })
+      .map((c) => {
+        const linked = transactions
+          .filter((t) => t.commitmentId === c.id && t.installmentNumber > 0)
+          .sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''));
+        const lastAmt = linked.length > 0 ? Number(linked[linked.length - 1].amount || 0) : 0;
+        const monthlyRelief = Number(
+          (
+            lastAmt ||
+            Number(c.monthlyAmount || 0) ||
+            (Number(c.installmentsCount) > 0
+              ? (Number(c.totalAmount || 0) - Number(c.downPayment || 0)) / Number(c.installmentsCount)
+              : 0)
+          ).toFixed(2)
+        );
+        return {
+          id: c.id,
+          title: c.title,
+          monthlyRelief
+        };
+      })
+      .filter((item) => item.monthlyRelief > 0);
+
+    const monthReliefUnlocked = Number(
+      endingCommitments.reduce((acc, item) => acc + item.monthlyRelief, 0).toFixed(2)
+    );
+
+    return {
+      label,
+      ym,
+      sum: cleanSum,
+      projectedIncome,
+      cdiNetDelta: cdiSummary.netBudgetDelta,
+      projectedFreeBalance,
+      endingCommitments,
+      monthReliefUnlocked
+    };
   });
 
   const activeMonths = values.filter((v) => v.sum > 0);
@@ -1241,13 +1308,207 @@ export function computeAnnualCashFlow(state, cashFlowYear, cashFlowFilter = 'all
     { label: '-', sum: 0 }
   );
 
+  const reliefMilestones = values
+    .filter((v) => v.endingCommitments && v.endingCommitments.length > 0)
+    .map((v) => ({
+      endingYm: v.ym,
+      endingMonthLabel: v.label,
+      reliefStartsYm: shiftYearMonth(v.ym, 1),
+      reliefStartsLabel: getMonthLabel(shiftYearMonth(v.ym, 1)),
+      monthlyRelief: v.monthReliefUnlocked,
+      commitments: v.endingCommitments
+    }));
+
   return {
     months,
     values,
     activeMonthsCount: activeMonths.length,
     totalYearVolume,
     avgActiveMonth,
-    peakMonth
+    peakMonth,
+    reliefMilestones
+  };
+}
+
+export function computeProjectedMonthSnapshot(state, ym) {
+  const year = (ym || '2026-11').slice(0, 4);
+  const annual = computeAnnualCashFlow(state, year, 'all');
+  const found = annual.values.find((v) => v.ym === ym);
+  if (found) return found;
+  return {
+    label: getMonthLabel(ym),
+    ym,
+    sum: 0,
+    projectedIncome: 0,
+    cdiNetDelta: 0,
+    projectedFreeBalance: 0,
+    endingCommitments: [],
+    monthReliefUnlocked: 0
+  };
+}
+
+export function simulatePurchaseImpact(state, simInput = {}) {
+  const rawAmount = Math.max(0, Number(simInput.amount) || 0);
+  const count = Math.max(1, Math.min(48, parseInt(simInput.installmentsCount, 10) || 1));
+  const valueMode = simInput.valueMode === 'monthly' ? 'monthly' : 'total';
+  // Regra de Ouro #1: Proibição de Entrada Órfã — se hasDownPayment estiver desmarcado, entrada é 0!
+  const hasDownPayment = Boolean(simInput.hasDownPayment && count > 1);
+  const rawDown = hasDownPayment ? Math.max(0, Number(simInput.downPayment) || 0) : 0;
+
+  const totalAmount =
+    valueMode === 'monthly'
+      ? Number((rawAmount * count + rawDown).toFixed(2))
+      : Number(rawAmount.toFixed(2));
+
+  const effectiveDownPayment = hasDownPayment
+    ? Math.min(Number(rawDown.toFixed(2)), Math.max(0, Number((totalAmount - 0.01).toFixed(2))))
+    : 0;
+  const financedAmount = Math.max(0, Number((totalAmount - effectiveDownPayment).toFixed(2)));
+
+  const paymentMethod = simInput.paymentMethod || 'Cartão de Crédito';
+  const cards = state?.cards || [];
+  const selectedCard =
+    paymentMethod === 'Cartão de Crédito'
+      ? cards.find((c) => c.id === simInput.cardId) || cards[0] || null
+      : null;
+
+  const basePurchaseDate =
+    simInput.purchaseDate || `${state?.selectedMonth || '2026-11'}-10`;
+  const firstDueDate =
+    simInput.firstDueDate ||
+    (selectedCard
+      ? computeCardInvoiceDueDate(basePurchaseDate, selectedCard).dueDate
+      : basePurchaseDate);
+
+  const schedule =
+    financedAmount > 0
+      ? generateInstallmentSchedule(financedAmount, count, firstDueDate)
+      : [];
+
+  // Soma exata de todas as parcelas + entrada = totalAmount (Regra de Ouro #1)
+  const scheduleSum = Number(
+    (
+      effectiveDownPayment +
+      schedule.reduce((acc, item) => acc + Number(item.amount || 0), 0)
+    ).toFixed(2)
+  );
+
+  // Impacto no Limite Tomado do Cartão (soma de todas as parcelas pendentes em todos os meses)
+  let cardImpact = null;
+  if (selectedCard) {
+    const selectedMonth = state?.selectedMonth || '2026-11';
+    const currentUsedLimit = Number(
+      (state?.transactions || [])
+        .filter((t) => {
+          if (t.type !== 'expense' || t.cardId !== selectedCard.id || t.status !== 'pending') {
+            return false;
+          }
+          const isIndef =
+            t.isIndefiniteRecurrence ||
+            String(t.id || '').startsWith('tx-indef-') ||
+            String(t.id || '').startsWith('tx-rec-');
+          if (isIndef && t.dueDate && t.dueDate.slice(0, 7) > selectedMonth) {
+            return false;
+          }
+          return true;
+        })
+        .reduce((acc, t) => acc + Number(t.amount || 0), 0)
+        .toFixed(2)
+    );
+    const limit = Number(selectedCard.limit || 0);
+    const currentAvailableLimit = Math.max(0, Number((limit - currentUsedLimit).toFixed(2)));
+    const blockedByPurchase = financedAmount; // Entrada à vista (Pix) não prende limite do cartão
+    const afterAvailableLimit = Number((limit - currentUsedLimit - blockedByPurchase).toFixed(2));
+    cardImpact = {
+      cardId: selectedCard.id,
+      cardName: selectedCard.name,
+      limit,
+      currentUsedLimit,
+      currentAvailableLimit,
+      blockedByPurchase,
+      afterAvailableLimit: Math.max(0, afterAvailableLimit),
+      rawAfterAvailableLimit: afterAvailableLimit,
+      exceedsLimit: limit > 0 && afterAvailableLimit < 0
+    };
+  }
+
+  // Impacto mês a mês durante a vigência da compra
+  const additionsByYm = {};
+  if (effectiveDownPayment > 0) {
+    const downYm = basePurchaseDate.slice(0, 7);
+    additionsByYm[downYm] = Number(((additionsByYm[downYm] || 0) + effectiveDownPayment).toFixed(2));
+  }
+  schedule.forEach((inst) => {
+    const ym = inst.dueDate.slice(0, 7);
+    additionsByYm[ym] = Number(((additionsByYm[ym] || 0) + inst.amount).toFixed(2));
+  });
+
+  const affectedYms = Object.keys(additionsByYm).sort();
+  const annualCache = {};
+  const getYearFlow = (yr) => {
+    if (!annualCache[yr]) {
+      annualCache[yr] = computeAnnualCashFlow(state, yr, 'all');
+    }
+    return annualCache[yr];
+  };
+
+  const savingsTarget = Number(state?.couple?.monthlySavingsTarget || 0);
+
+  const monthlyProjections = affectedYms.map((ym) => {
+    const yr = ym.slice(0, 4);
+    const flow = getYearFlow(yr);
+    const monthEntry = flow.values.find((v) => v.ym === ym) || {
+      ym,
+      sum: 0,
+      projectedIncome: 0,
+      projectedFreeBalance: 0
+    };
+    const addedExpense = additionsByYm[ym] || 0;
+    const currentFreeBalance = monthEntry.projectedFreeBalance;
+    const afterFreeBalance = Number((currentFreeBalance - addedExpense).toFixed(2));
+    return {
+      ym,
+      monthLabel: getMonthLabel(ym),
+      projectedIncome: monthEntry.projectedIncome,
+      currentExpense: monthEntry.sum,
+      addedExpense,
+      afterExpense: Number((monthEntry.sum + addedExpense).toFixed(2)),
+      currentFreeBalance,
+      afterFreeBalance,
+      isNegative: afterFreeBalance < 0,
+      belowSavingsTarget: savingsTarget > 0 && afterFreeBalance >= 0 && afterFreeBalance < savingsTarget
+    };
+  });
+
+  const negativeMonths = monthlyProjections.filter((m) => m.isNegative);
+  const tightMonths = monthlyProjections.filter((m) => m.belowSavingsTarget);
+  const exceedsCard = Boolean(cardImpact?.exceedsLimit);
+
+  let verdict = 'comfortable';
+  if (totalAmount <= 0) {
+    verdict = 'idle';
+  } else if (negativeMonths.length > 0 || exceedsCard) {
+    verdict = 'negative';
+  } else if (tightMonths.length > 0) {
+    verdict = 'tight';
+  }
+
+  return {
+    totalAmount,
+    effectiveDownPayment,
+    financedAmount,
+    installmentsCount: count,
+    monthlyInstallment: schedule[0]?.amount || 0,
+    firstDueDate,
+    endDate: schedule[schedule.length - 1]?.dueDate || firstDueDate,
+    schedule,
+    scheduleSum,
+    cardImpact,
+    monthlyProjections,
+    negativeMonthsCount: negativeMonths.length,
+    tightMonthsCount: tightMonths.length,
+    savingsTarget,
+    verdict
   };
 }
 

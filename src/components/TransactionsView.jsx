@@ -17,7 +17,11 @@ export default function TransactionsView({
   onImportStatementTransactions,
   onToggleTransactionStatus,
   onToggleTransactionCdiReserve,
-  onDeleteTransaction
+  onDeleteTransaction,
+  onBatchUpdateTransactions,
+  onBatchDeleteTransactions,
+  onOpenAiAssistant,
+  onOpenGlobalSearch
 }) {
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [calendarCollapsed, setCalendarCollapsed] = useState(false);
@@ -28,6 +32,9 @@ export default function TransactionsView({
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [cardFilter, setCardFilter] = useState('all');
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [batchCategory, setBatchCategory] = useState('');
+  const [batchOwner, setBatchOwner] = useState('');
   const [payModalTx, setPayModalTx] = useState(null);
   const [payForm, setPayForm] = useState({
     paidDate: '2026-11-11',
@@ -57,9 +64,10 @@ export default function TransactionsView({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [payModalTx]);
 
-  // Limpa o filtro de dia selecionado ao navegar para outro mês
+  // Limpa o filtro de dia selecionado e seleção em lote ao navegar para outro mês
   useEffect(() => {
     setSelectedDay(null);
+    setSelectedIds([]);
   }, [selectedMonth]);
 
   const monthTransactions = useMemo(() => {
@@ -148,6 +156,57 @@ export default function TransactionsView({
     });
   }, [monthTransactions, selectedDay, activeTab, categoryFilter, cardFilter, search, sortField, sortAsc]);
 
+  const visibleIdSet = useMemo(
+    () => new Set(filteredTransactions.map((t) => t.id)),
+    [filteredTransactions]
+  );
+
+  const activeSelectedIds = useMemo(
+    () => selectedIds.filter((id) => visibleIdSet.has(id)),
+    [selectedIds, visibleIdSet]
+  );
+
+  const allVisibleSelected =
+    filteredTransactions.length > 0 &&
+    activeSelectedIds.length === filteredTransactions.length;
+
+  const selectedTransactionsTotal = useMemo(() => {
+    const idSet = new Set(activeSelectedIds);
+    return filteredTransactions
+      .filter((t) => idSet.has(t.id))
+      .reduce((acc, t) => acc + Number(t.amount || 0), 0);
+  }, [filteredTransactions, activeSelectedIds]);
+
+  const handleToggleSelectAll = () => {
+    if (allVisibleSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(filteredTransactions.map((t) => t.id));
+    }
+  };
+
+  const handleToggleSelectRow = (txId) => {
+    setSelectedIds((prev) =>
+      prev.includes(txId) ? prev.filter((id) => id !== txId) : [...prev, txId]
+    );
+  };
+
+  const handleBatchAction = (actionPayload) => {
+    if (activeSelectedIds.length === 0 || !onBatchUpdateTransactions) return;
+    onBatchUpdateTransactions(activeSelectedIds, actionPayload);
+    setSelectedIds([]);
+    setBatchCategory('');
+    setBatchOwner('');
+  };
+
+  const handleBatchDelete = () => {
+    if (activeSelectedIds.length === 0 || !onBatchDeleteTransactions) return;
+    const confirmed = onBatchDeleteTransactions(activeSelectedIds);
+    if (confirmed !== false) {
+      setSelectedIds([]);
+    }
+  };
+
   const handleToggleSort = (field) => {
     if (sortField === field) {
       setSortAsc((prev) => !prev);
@@ -201,10 +260,30 @@ export default function TransactionsView({
           </p>
         </div>
         <div className="header-btns" style={{ flexWrap: 'wrap', gap: '8px' }}>
+          {onOpenAiAssistant && (
+            <button
+              type="button"
+              className="btn btn-sm btn-soft"
+              title="Converse com a IA, cole prints (Ctrl+V) ou envie extratos/faturas em PDF"
+              onClick={onOpenAiAssistant}
+            >
+              <i className="fa-solid fa-wand-magic-sparkles text-emerald"></i> Lançar com IA (Print/PDF)
+            </button>
+          )}
+          {onOpenGlobalSearch && (
+            <button
+              type="button"
+              className="btn btn-sm btn-outline"
+              title="Pesquisar lançamentos, parcelas e metas em todos os meses (Ctrl+K)"
+              onClick={() => onOpenGlobalSearch(search)}
+            >
+              <i className="fa-solid fa-magnifying-glass"></i> Todos os Meses
+            </button>
+          )}
           {onImportStatementTransactions && (
             <button
               className="btn btn-sm btn-outline"
-              title="Importar fatura de cartão (.csv) ou extrato bancário (.ofx) com categorização automática"
+              title="Importar fatura de cartão (.csv) ou extrato bancário (.ofx) com anti-duplicidade e parcelas"
               onClick={() => setIsImportModalOpen(true)}
             >
               <i className="fa-solid fa-file-import text-emerald"></i> Importar CSV/OFX
@@ -271,63 +350,63 @@ export default function TransactionsView({
         {!calendarCollapsed && (
           <>
             <div className="calendar-weekdays">
-          {['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map((d) => (
-            <div key={d} className="cal-weekday">
-              {d}
+              {['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map((d) => (
+                <div key={d} className="cal-weekday">
+                  {d}
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
 
-        <div className="calendar-grid">
-          {calendarDays.map((cell) => {
-            if (cell.empty) {
-              return <div key={cell.key} className="cal-day empty" />;
-            }
-            const isSelected = selectedDay === cell.dateStr;
-            const isToday = cell.dateStr === todayStr;
-            const hasExpenses = cell.expenseCount > 0;
-            const hasPending = cell.pendingCount > 0;
-
-            return (
-              <div
-                key={cell.dateStr}
-                className={`cal-day ${isSelected ? 'selected' : ''} ${isToday ? 'is-today' : ''} ${
-                  hasExpenses ? 'has-events' : ''
-                }`}
-                onClick={() =>
-                  setSelectedDay(isSelected ? null : cell.dateStr)
+            <div className="calendar-grid">
+              {calendarDays.map((cell) => {
+                if (cell.empty) {
+                  return <div key={cell.key} className="cal-day empty" />;
                 }
-              >
-                <div className="cal-day-top">
-                  <span className="cal-day-num">{cell.day}</span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    {isToday && <span className="cal-today-badge">Hoje</span>}
-                    {cell.incomeCount > 0 && (
-                      <span className="cal-income-dot" title="Receita neste dia">
-                        +R$
-                      </span>
+                const isSelected = selectedDay === cell.dateStr;
+                const isToday = cell.dateStr === todayStr;
+                const hasExpenses = cell.expenseCount > 0;
+                const hasPending = cell.pendingCount > 0;
+
+                return (
+                  <div
+                    key={cell.dateStr}
+                    className={`cal-day ${isSelected ? 'selected' : ''} ${isToday ? 'is-today' : ''} ${
+                      hasExpenses ? 'has-events' : ''
+                    }`}
+                    onClick={() =>
+                      setSelectedDay(isSelected ? null : cell.dateStr)
+                    }
+                  >
+                    <div className="cal-day-top">
+                      <span className="cal-day-num">{cell.day}</span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                        {isToday && <span className="cal-today-badge">Hoje</span>}
+                        {cell.incomeCount > 0 && (
+                          <span className="cal-income-dot" title="Receita neste dia">
+                            +R$
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {cell.cardsDueToday && cell.cardsDueToday.length > 0 && (
+                      <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--primary)' }}>
+                        💳 Vence {cell.cardsDueToday[0].name.split(' ')[0]}
+                      </div>
+                    )}
+                    {hasExpenses && (
+                      <div className="cal-day-badges">
+                        <span className={`cal-badge ${hasPending ? 'pending' : 'paid'}`}>
+                          {cell.expenseCount} {cell.expenseCount === 1 ? 'item' : 'itens'}
+                        </span>
+                        <small className="cal-day-sum">
+                          {formatCurrency(cell.totalExpenseDay)}
+                        </small>
+                      </div>
                     )}
                   </div>
-                </div>
-                {cell.cardsDueToday && cell.cardsDueToday.length > 0 && (
-                  <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--primary)' }}>
-                    💳 Vence {cell.cardsDueToday[0].name.split(' ')[0]}
-                  </div>
-                )}
-                {hasExpenses && (
-                  <div className="cal-day-badges">
-                    <span className={`cal-badge ${hasPending ? 'pending' : 'paid'}`}>
-                      {cell.expenseCount} {cell.expenseCount === 1 ? 'item' : 'itens'}
-                    </span>
-                    <small className="cal-day-sum">
-                      {formatCurrency(cell.totalExpenseDay)}
-                    </small>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                );
+              })}
+            </div>
           </>
         )}
       </div>
@@ -358,13 +437,15 @@ export default function TransactionsView({
               <input
                 id="tx-search-input"
                 type="text"
-                placeholder="Buscar lançamento..."
+                aria-label="Buscar lançamento no mês"
+                placeholder="Buscar no mês..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
             </div>
             <select
               id="tx-card-filter"
+              aria-label="Filtrar por cartão ou meio de pagamento"
               value={cardFilter}
               onChange={(e) => setCardFilter(e.target.value)}
             >
@@ -378,6 +459,7 @@ export default function TransactionsView({
             </select>
             <select
               id="tx-cat-filter"
+              aria-label="Filtrar por categoria"
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(e.target.value)}
             >
@@ -400,11 +482,113 @@ export default function TransactionsView({
           </div>
         </div>
 
+        {/* BARRA DE AÇÕES EM LOTE (CONTEXTUAL) */}
+        {activeSelectedIds.length > 0 && (
+          <div className="batch-action-bar">
+            <div className="batch-summary-left">
+              <span className="badge-pill badge-emerald">
+                <i className="fa-solid fa-check-double"></i> {activeSelectedIds.length} selecionado(s)
+              </span>
+              <strong className="font-mono-val">{formatCurrency(selectedTransactionsTotal)}</strong>
+            </div>
+
+            <div className="batch-controls-right">
+              {onBatchUpdateTransactions && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => handleBatchAction({ action: 'mark_paid' })}
+                  >
+                    <i className="fa-solid fa-check"></i> Quitar
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline"
+                    onClick={() => handleBatchAction({ action: 'mark_pending' })}
+                  >
+                    <i className="fa-regular fa-clock"></i> Pendente
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-soft"
+                    title="Alternar reserva no CDI para compras de cartão selecionadas"
+                    onClick={() => handleBatchAction({ action: 'fund_cdi' })}
+                  >
+                    💰 Guardar CDI
+                  </button>
+
+                  <select
+                    id="batch-cat-select"
+                    aria-label="Alterar categoria dos itens selecionados"
+                    value={batchCategory}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setBatchCategory(val);
+                      if (val) handleBatchAction({ action: 'set_category', category: val });
+                    }}
+                  >
+                    <option value="">🏷️ Mudar Categoria...</option>
+                    {CATEGORIES.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    id="batch-owner-select"
+                    aria-label="Alterar divisão dos itens selecionados"
+                    value={batchOwner}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setBatchOwner(val);
+                      if (val) handleBatchAction({ action: 'set_owner', owner: val });
+                    }}
+                  >
+                    <option value="">👥 Mudar Divisão...</option>
+                    <option value="joint">🏠 Casal (Conjunto)</option>
+                    <option value="partner1">👤 {couple.partner1Name}</option>
+                    <option value="partner2">👤 {couple.partner2Name}</option>
+                  </select>
+                </>
+              )}
+
+              {onBatchDeleteTransactions && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger"
+                  onClick={handleBatchDelete}
+                >
+                  <i className="fa-solid fa-trash"></i> Excluir ({activeSelectedIds.length})
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                onClick={() => setSelectedIds([])}
+              >
+                Limpar
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* LISTAGEM DE LANÇAMENTOS */}
         <div className="table-responsive">
           <table className="data-table responsive-cards-table">
             <thead>
               <tr>
+                <th className="text-center" style={{ width: '36px' }}>
+                  <input
+                    id="tx-select-all"
+                    type="checkbox"
+                    aria-label="Selecionar todos os lançamentos visíveis"
+                    checked={allVisibleSelected}
+                    onChange={handleToggleSelectAll}
+                  />
+                </th>
                 <th
                   className="text-center"
                   style={{ cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }}
@@ -461,14 +645,24 @@ export default function TransactionsView({
             <tbody>
               {filteredTransactions.map((tx) => {
                 const allCats = [...CATEGORIES, ...INCOME_CATEGORIES];
-                const cat = allCats.find((c) => c.id === tx.category) || CATEGORIES[8];
+                const cat = allCats.find((c) => c.id === tx.category) || CATEGORIES[8] || CATEGORIES[0];
                 const cardObj = cards.find((c) => c.id === tx.cardId) || null;
                 const effectivePurchaseDate = tx.purchaseDate || tx.dueDate;
                 const isDifferentFromDue =
                   tx.purchaseDate && tx.dueDate && tx.purchaseDate !== tx.dueDate;
+                const isRowSelected = activeSelectedIds.includes(tx.id);
 
                 return (
-                  <tr key={tx.id}>
+                  <tr key={tx.id} className={isRowSelected ? 'row-selected' : ''}>
+                    <td className="text-center" data-label="Selecionar">
+                      <input
+                        id={`tx-sel-${tx.id}`}
+                        type="checkbox"
+                        aria-label={`Selecionar ${tx.title}`}
+                        checked={isRowSelected}
+                        onChange={() => handleToggleSelectRow(tx.id)}
+                      />
+                    </td>
                     <td className="text-center" data-label="Data do Gasto" style={{ whiteSpace: 'nowrap' }}>
                       <strong
                         className="font-mono-val"
@@ -625,8 +819,19 @@ export default function TransactionsView({
               })}
               {filteredTransactions.length === 0 && (
                 <tr>
-                  <td colSpan="9" className="empty-table-cell">
+                  <td colSpan="10" className="empty-table-cell">
                     Nenhum lançamento encontrado para os filtros atuais.
+                    {search && onOpenGlobalSearch && (
+                      <div style={{ marginTop: '8px' }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-soft"
+                          onClick={() => onOpenGlobalSearch(search)}
+                        >
+                          <i className="fa-solid fa-magnifying-glass"></i> Buscar &quot;{search}&quot; em todos os meses
+                        </button>
+                      </div>
+                    )}
                   </td>
                 </tr>
               )}
@@ -730,6 +935,8 @@ export default function TransactionsView({
             cards={cards}
             categories={CATEGORIES}
             couple={couple}
+            selectedMonth={selectedMonth}
+            existingTransactions={transactions}
             onImportTransactions={onImportStatementTransactions}
             onClose={() => setIsImportModalOpen(false)}
           />

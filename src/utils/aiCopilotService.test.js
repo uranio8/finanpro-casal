@@ -1,0 +1,171 @@
+import { describe, it, expect } from 'vitest';
+import {
+  buildCopilotSystemPrompt,
+  extractJsonFromAiResponse,
+  normalizeAiDraftItems,
+  buildCommitPayloadFromAiDrafts,
+  runLocalSmartFallback
+} from './aiCopilotService';
+
+const mockState = {
+  selectedMonth: '2026-11',
+  couple: {
+    partner1Name: 'Wesley',
+    partner2Name: 'Beatriz'
+  },
+  cards: [
+    {
+      id: 'card-inter',
+      name: 'Inter Platinum (Wesley)',
+      owner: 'partner1',
+      closingDay: 8,
+      dueDay: 15
+    },
+    {
+      id: 'card-nubank',
+      name: 'Nubank Chroma (Beatriz)',
+      owner: 'partner2',
+      closingDay: 15,
+      dueDay: 22
+    }
+  ],
+  transactions: [
+    {
+      id: 'tx-already',
+      type: 'expense',
+      title: 'Supermercado Atacadão',
+      amount: 420.5,
+      purchaseDate: '2026-11-04',
+      dueDate: '2026-11-22'
+    }
+  ]
+};
+
+describe('aiCopilotService', () => {
+  it('builds contextual system prompt with couple names, cards, and staged drafts', () => {
+    const prompt = buildCopilotSystemPrompt(mockState, [
+      { draftId: 'd-1', title: 'Teste', amount: 50, entryKind: 'single', type: 'expense' }
+    ]);
+    expect(prompt).toContain('Wesley');
+    expect(prompt).toContain('Beatriz');
+    expect(prompt).toContain('card-nubank');
+    expect(prompt).toContain('"draftId":"d-1"');
+  });
+
+  it('extracts JSON reliably even when wrapped in markdown code fences', () => {
+    const raw = 'Claro! Aqui está:\n```json\n{"reply":"Pronto!","mode":"replace","items":[]}\n```';
+    const parsed = extractJsonFromAiResponse(raw);
+    expect(parsed.reply).toBe('Pronto!');
+    expect(parsed.mode).toBe('replace');
+  });
+
+  it('normalizes AI items, computes real card dueDate, enforces Golden Rule #1 on installments, and flags duplicates', () => {
+    const rawAiItems = [
+      // 1. Compra no Nubank após fechamento (dia 18 >= fecha 15 -> vence 22/12) parcelada em 3x de dízima (100 / 3) com entrada órfã desmarcada
+      {
+        title: 'Cafeteira Expresso',
+        entryKind: 'installment',
+        type: 'expense',
+        amount: 100,
+        valueBasis: 'total',
+        installmentsCount: 3,
+        hasDownPayment: false,
+        downPayment: 30, // deve ser zerado (Proibição de Entrada Órfã)
+        purchaseDate: '2026-11-18',
+        cardId: 'Nubank',
+        category: 'eletro',
+        owner: 'joint'
+      },
+      // 2. Parcela em andamento extraída de PDF de fatura (03/05 de R$ 150)
+      {
+        title: 'Pneu Carro',
+        entryKind: 'installment',
+        type: 'expense',
+        amount: 150,
+        valueBasis: 'installment_amount',
+        installmentNumber: 3,
+        installmentsCount: 5,
+        generateRemainingInstallments: true,
+        purchaseDate: '2026-11-02',
+        cardId: 'Inter',
+        category: 'transporte'
+      },
+      // 3. Duplicata já lançada na planilha
+      {
+        title: 'Supermercado Atacadao',
+        entryKind: 'single',
+        type: 'expense',
+        amount: 420.5,
+        purchaseDate: '2026-11-04',
+        cardId: 'card-nubank'
+      },
+      // 4. Renda Extra (Aula Particular)
+      {
+        title: 'Aula Particular Cálculo',
+        entryKind: 'extra_income',
+        extraType: 'class',
+        type: 'income',
+        amount: 270,
+        purchaseDate: '2026-11-10',
+        owner: 'partner1',
+        status: 'paid'
+      }
+    ];
+
+    const normalized = normalizeAiDraftItems(rawAiItems, mockState);
+    expect(normalized).toHaveLength(4);
+
+    // Item 1: Nubank pós-fechamento -> 2026-12-22 e downPayment zerado
+    expect(normalized[0].cardId).toBe('card-nubank');
+    expect(normalized[0].dueDate).toBe('2026-12-22');
+    expect(normalized[0].downPayment).toBe(0);
+    expect(normalized[0].selected).toBe(true);
+
+    // Item 3: Duplicata detectada e desmarcada automaticamente
+    expect(normalized[2].isDuplicate).toBe(true);
+    expect(normalized[2].selected).toBe(false);
+
+    // Gera payload final de commit apenas para os selecionados (Itens 1, 2 e 4)
+    const commit = buildCommitPayloadFromAiDrafts(normalized, mockState);
+    expect(commit.commitmentsToAdd).toHaveLength(2);
+    expect(commit.extraIncomesToAdd).toHaveLength(1);
+
+    // Soma exata de centavos da Cafeteira (33.33 + 33.33 + 33.34 = 100.00)
+    const coffeeComm = commit.commitmentsToAdd.find((c) => c.title === 'Cafeteira Expresso');
+    const coffeeTxs = commit.transactionsToAdd.filter((t) => t.commitmentId === coffeeComm.id);
+    expect(coffeeTxs.map((t) => t.amount)).toEqual([33.33, 33.33, 33.34]);
+    expect(coffeeComm.totalAmount).toBe(100);
+
+    // Parcelas restantes do Pneu (3/5, 4/5, 5/5 = 3 parcelas de 150 = 450)
+    const tireComm = commit.commitmentsToAdd.find((c) => c.title === 'Pneu Carro');
+    const tireTxs = commit.transactionsToAdd.filter((t) => t.commitmentId === tireComm.id);
+    expect(tireTxs).toHaveLength(3);
+    expect(tireTxs[0].installmentNumber).toBe(3);
+    expect(tireTxs[2].installmentNumber).toBe(5);
+    expect(tireComm.totalAmount).toBe(450);
+  });
+
+  it('supports local conversational fallback and refinement without API key', () => {
+    const firstTurn = runLocalSmartFallback({
+      userMessage: 'Gastei 180,90 no iFood hoje no Nubank',
+      attachments: [],
+      currentDrafts: [],
+      state: mockState
+    });
+    expect(firstTurn.items).toHaveLength(1);
+    expect(firstTurn.items[0].amount).toBe(180.9);
+    expect(firstTurn.items[0].category).toBe('lazer');
+    expect(firstTurn.items[0].cardId).toBe('card-nubank');
+
+    // Conversa para refinar o rascunho atual ("muda tudo pro Inter e marca como pago")
+    const secondTurn = runLocalSmartFallback({
+      userMessage: 'Muda tudo pro Inter e marca como pago',
+      attachments: [],
+      currentDrafts: firstTurn.items,
+      state: mockState
+    });
+    expect(secondTurn.mode).toBe('replace');
+    expect(secondTurn.items[0].cardId).toBe('card-inter');
+    expect(secondTurn.items[0].status).toBe('paid');
+  });
+});
