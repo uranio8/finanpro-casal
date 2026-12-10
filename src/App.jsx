@@ -1639,13 +1639,22 @@ export default function App() {
     const {
       transactionsToAdd = [],
       commitmentsToAdd = [],
-      extraIncomesToAdd = []
+      extraIncomesToAdd = [],
+      tankLogsToAdd = [],
+      txIdsToPay = [],
+      txIdsToFundCdi = [],
+      goalDepositsToApply = [],
+      learnedMemoryRules = null
     } = commitPayload;
 
     if (
       transactionsToAdd.length === 0 &&
       commitmentsToAdd.length === 0 &&
-      extraIncomesToAdd.length === 0
+      extraIncomesToAdd.length === 0 &&
+      tankLogsToAdd.length === 0 &&
+      txIdsToPay.length === 0 &&
+      txIdsToFundCdi.length === 0 &&
+      goalDepositsToApply.length === 0
     ) {
       return;
     }
@@ -1655,44 +1664,157 @@ export default function App() {
       `Antes de lançar ${draftedCount} item(ns) via Assistente IA`
     );
 
+    const nowIso = new Date().toISOString();
+
     setState((prev) => {
+      let nextTransactions =
+        transactionsToAdd.length > 0
+          ? [...transactionsToAdd, ...(prev.transactions || [])]
+          : [...(prev.transactions || [])];
+      let nextExtraIncomes =
+        extraIncomesToAdd.length > 0
+          ? [...extraIncomesToAdd, ...(prev.extraIncomes || [])]
+          : [...(prev.extraIncomes || [])];
+      let nextGoals = [...(prev.goals || [])];
+      const affectedExtraYms = new Set(
+        extraIncomesToAdd.map((i) => (i.date ? i.date.slice(0, 7) : prev.selectedMonth)).filter(Boolean)
+      );
+
+      // 1. Logs diretos em Tanques Uber ou Lotes Ceasa abertos
+      if (tankLogsToAdd.length > 0) {
+        tankLogsToAdd.forEach(({ targetTankId, logEntry }, idx) => {
+          const cleanLog = {
+            id: `tlog-ai-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+            date: logEntry.date || `${prev.selectedMonth}-05`,
+            kind: logEntry.kind === 'expense' ? 'expense' : 'earning',
+            fruitId: logEntry.fruitId || null,
+            qtySold: Number(logEntry.qtySold) > 0 ? Number(logEntry.qtySold) : 0,
+            unit: logEntry.unit || '',
+            label: logEntry.label || (logEntry.kind === 'expense' ? '🍔 Merenda' : '🚗 Corridas'),
+            amount: Number(Number(logEntry.amount || 0).toFixed(2))
+          };
+          nextExtraIncomes = nextExtraIncomes.map((item) => {
+            if (item.id !== targetTankId) return item;
+            if (item.date) affectedExtraYms.add(item.date.slice(0, 7));
+            const existingLogs = Array.isArray(item.tankLogs) ? item.tankLogs : [];
+            const updatedDraft = {
+              ...item,
+              initialGrossAmount: 0,
+              initialStreetCost: 0,
+              tankLogs: [...existingLogs, cleanLog],
+              updatedAt: nowIso
+            };
+            const bd = computeUberItemBreakdown(updatedDraft);
+            return {
+              ...updatedDraft,
+              fuelCost: bd.fuelCost,
+              purchaseCost: item.type === 'fruits' ? bd.fuelCost : item.purchaseCost,
+              grossAmount: bd.rawGross,
+              extraStreetCost: bd.streetCost,
+              maintenanceReserveAmount: bd.maintenanceReserve,
+              amount: bd.lucroLivreSigned
+            };
+          });
+        });
+      }
+
+      // 2. Dar baixa em contas pendentes existentes
+      if (txIdsToPay.length > 0) {
+        const payMap = new Map(txIdsToPay.map((p) => [p.txId, p.paidDate]));
+        nextTransactions = nextTransactions.map((t) =>
+          payMap.has(t.id)
+            ? {
+                ...t,
+                status: 'paid',
+                paidDate: payMap.get(t.id) || t.dueDate || `${prev.selectedMonth}-10`,
+                updatedAt: nowIso
+              }
+            : t
+        );
+      }
+
+      // 3. Separar compras existentes no CDI
+      if (txIdsToFundCdi.length > 0) {
+        const cdiSet = new Set(txIdsToFundCdi.map((c) => c.txId));
+        nextTransactions = nextTransactions.map((t) =>
+          cdiSet.has(t.id)
+            ? {
+                ...t,
+                alreadyFundedInCdi: true,
+                fundedMonth: t.fundedMonth || shiftYearMonth((t.dueDate || prev.selectedMonth).slice(0, 7), -1),
+                updatedAt: nowIso
+              }
+            : t
+        );
+      }
+
+      // 4. Aportes em Caixinhas / Metas
+      if (goalDepositsToApply.length > 0) {
+        goalDepositsToApply.forEach((dep, idx) => {
+          const targetGoal = nextGoals.find((g) => g.id === dep.goalId);
+          if (!targetGoal || dep.amount <= 0) return;
+          nextGoals = nextGoals.map((g) =>
+            g.id === dep.goalId
+              ? {
+                  ...g,
+                  currentAmount: Number((Number(g.currentAmount || 0) + dep.amount).toFixed(2)),
+                  updatedAt: nowIso
+                }
+              : g
+          );
+          if (dep.recordAsTransaction) {
+            nextTransactions = [
+              {
+                id: `tx-goal-ai-${Date.now()}-${idx}`,
+                title: `Aporte na Caixinha: ${targetGoal.title}`,
+                type: 'expense',
+                category: 'outros',
+                amount: dep.amount,
+                purchaseDate: `${prev.selectedMonth}-10`,
+                dueDate: `${prev.selectedMonth}-10`,
+                paidDate: `${prev.selectedMonth}-10`,
+                status: 'paid',
+                owner: 'joint',
+                paidBy: dep.paidBy || 'partner1',
+                paymentMethod: 'PIX',
+                updatedAt: nowIso
+              },
+              ...nextTransactions
+            ];
+          }
+        });
+      }
+
       let nextState = {
         ...prev,
+        couple: learnedMemoryRules
+          ? {
+              ...prev.couple,
+              aiMemoryRules: learnedMemoryRules,
+              updatedAt: nowIso
+            }
+          : prev.couple,
         commitments:
           commitmentsToAdd.length > 0
             ? [...commitmentsToAdd, ...(prev.commitments || [])]
             : prev.commitments,
-        extraIncomes:
-          extraIncomesToAdd.length > 0
-            ? [...extraIncomesToAdd, ...(prev.extraIncomes || [])]
-            : prev.extraIncomes,
-        transactions:
-          transactionsToAdd.length > 0
-            ? [...transactionsToAdd, ...(prev.transactions || [])]
-            : prev.transactions
+        extraIncomes: nextExtraIncomes,
+        goals: nextGoals,
+        transactions: nextTransactions
       };
 
-      if (extraIncomesToAdd.length > 0) {
-        const affectedYms = Array.from(
-          new Set(
-            extraIncomesToAdd
-              .map((i) => (i.date ? i.date.slice(0, 7) : prev.selectedMonth))
-              .filter(Boolean)
-          )
-        );
-        affectedYms.forEach((ym) => {
-          nextState = {
-            ...nextState,
-            transactions: syncMonthIncomeAndTitheTransactions(nextState, ym)
-          };
-        });
-      }
+      affectedExtraYms.forEach((ym) => {
+        nextState = {
+          ...nextState,
+          transactions: syncMonthIncomeAndTitheTransactions(nextState, ym)
+        };
+      });
 
       return nextState;
     });
 
     showToast(
-      `Assistente IA: ${draftedCount} item(ns) lançado(s) com sucesso! ✨`,
+      `Assistente IA: ${draftedCount} ação(ões)/item(ns) aplicado(s) com sucesso! ✨`,
       { undoSnapshotId: snap?.id }
     );
   };

@@ -4162,9 +4162,31 @@ td.text-center .row-actions {
   border-color: var(--primary);
 }
 
-.ai-attach-btn {
+.ai-attach-btn,
+.ai-camera-btn,
+.ai-mic-btn {
   height: 38px;
   flex-shrink: 0;
+  justify-content: center;
+}
+
+.ai-camera-btn,
+.ai-mic-btn {
+  width: 38px;
+  padding: 0 !important;
+}
+
+.ai-mic-active {
+  animation: aiMicPulse 1.2s ease-in-out infinite;
+}
+
+@keyframes aiMicPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(220, 38, 38, 0);
+  }
 }
 
 .ai-send-btn {

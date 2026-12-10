@@ -42,10 +42,77 @@ export default function AiAssistantModal({
   const [pendingAttachments, setPendingAttachments] = useState([]);
   const [stagedDrafts, setStagedDrafts] = useState([]);
   const [isSending, setIsSending] = useState(false);
+  const [isListening, setIsListening] = useState(false);
   const [errorBanner, setErrorBanner] = useState('');
 
   const fileInputRef = useRef(null);
+  const cameraInputRef = useRef(null);
+  const recognitionRef = useRef(null);
   const chatEndRef = useRef(null);
+
+  const speechSupported =
+    typeof window !== 'undefined' &&
+    Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // ignore cleanup
+        }
+      }
+    };
+  }, []);
+
+  const handleToggleVoice = () => {
+    if (!speechSupported) {
+      setErrorBanner('Reconhecimento de voz não disponível neste navegador. Use Chrome ou Safari atualizado.');
+      return;
+    }
+    if (isListening && recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+      setIsListening(false);
+      return;
+    }
+
+    setErrorBanner('');
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const rec = new SpeechRec();
+    rec.lang = 'pt-BR';
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+
+    rec.onstart = () => setIsListening(true);
+    rec.onresult = (event) => {
+      const transcript = Array.from(event.results || [])
+        .map((r) => r[0]?.transcript || '')
+        .join(' ')
+        .trim();
+      if (transcript) {
+        setInputText(transcript);
+      }
+    };
+    rec.onerror = () => {
+      setIsListening(false);
+      setErrorBanner('Não consegui captar o áudio. Verifique a permissão do microfone.');
+    };
+    rec.onend = () => {
+      setIsListening(false);
+    };
+
+    recognitionRef.current = rec;
+    try {
+      rec.start();
+    } catch {
+      setIsListening(false);
+    }
+  };
 
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -255,9 +322,10 @@ export default function AiAssistantModal({
   const quickChips = useMemo(() => {
     if (stagedDrafts.length === 0) {
       return [
-        '📄 Extrair todas as compras do anexo',
-        `💳 Lançar compras no ${cards[0]?.name.split(' ')[0] || 'Cartão'}`,
-        '🎓 Recebi R$ 180 de aula particular hoje no PIX'
+        '📊 Resumo e Saldo Livre do mês',
+        '💳 Qual cartão usar hoje?',
+        '📄 Extrair compras do anexo',
+        '🎓 Recebi R$ 180 de aula no PIX'
       ];
     }
     return [
@@ -541,7 +609,7 @@ export default function AiAssistantModal({
               </div>
             )}
 
-            {/* BARRA DE DIGITAÇÃO + UPLOAD / PASTE */}
+            {/* BARRA DE DIGITAÇÃO + VOZ + CÂMERA + UPLOAD / PASTE */}
             <div className="ai-composer-bar" onPaste={handlePaste}>
               <input
                 ref={fileInputRef}
@@ -555,15 +623,37 @@ export default function AiAssistantModal({
                   e.target.value = '';
                 }}
               />
+              <input
+                ref={cameraInputRef}
+                id="ai-camera-input"
+                type="file"
+                accept="image/*"
+                capture="environment"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  ingestFiles(e.target.files);
+                  e.target.value = '';
+                }}
+              />
               <button
                 type="button"
                 className="btn btn-sm btn-outline ai-attach-btn"
-                title="Anexar Print, Foto de Cupom, Extrato PDF ou CSV/OFX"
+                title="Anexar Print, Foto, Extrato PDF ou CSV/OFX"
                 aria-label="Anexar arquivo ou imagem"
                 onClick={() => fileInputRef.current?.click()}
               >
                 <i className="fa-solid fa-paperclip"></i>
                 <span className="hide-xs">Print / PDF</span>
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-sm btn-outline ai-camera-btn"
+                title="Tirar foto de cupom fiscal ou comprovante"
+                aria-label="Abrir câmera para foto"
+                onClick={() => cameraInputRef.current?.click()}
+              >
+                <i className="fa-solid fa-camera"></i>
               </button>
 
               <label htmlFor="ai-chat-textarea" className="sr-only">
@@ -572,7 +662,11 @@ export default function AiAssistantModal({
               <textarea
                 id="ai-chat-textarea"
                 rows={2}
-                placeholder="Cole um print (Ctrl+V), anexe um PDF ou explique como lançar..."
+                placeholder={
+                  isListening
+                    ? '🎙️ Ouvindo... fale seu gasto, corrida ou dúvida...'
+                    : 'Fale, cole print (Ctrl+V), anexe PDF ou pergunte algo...'
+                }
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
                 onKeyDown={(e) => {
@@ -582,6 +676,18 @@ export default function AiAssistantModal({
                   }
                 }}
               />
+
+              {speechSupported && (
+                <button
+                  type="button"
+                  className={`btn btn-sm ${isListening ? 'btn-danger ai-mic-active' : 'btn-outline'} ai-mic-btn`}
+                  title={isListening ? 'Parar gravação de voz' : 'Falar comando por voz'}
+                  aria-label={isListening ? 'Parar microfone' : 'Falar por voz'}
+                  onClick={handleToggleVoice}
+                >
+                  <i className={`fa-solid ${isListening ? 'fa-stop' : 'fa-microphone'}`}></i>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -723,6 +829,21 @@ export default function AiAssistantModal({
                         )}
                         {item.entryKind === 'extra_income' && (
                           <span className="badge-pill badge-emerald">💼 Renda Extra &amp; Negócios</span>
+                        )}
+                        {item.entryKind === 'tank_log' && (
+                          <span className="badge-pill badge-emerald">
+                            {item.fruitId ? '🍓 Venda no Lote Ceasa Aberto' : '🚗 Direto no Tanque Aberto'}
+                            {item.qtySold > 0 ? ` (${item.qtySold}${item.unit || ''})` : ''}
+                          </span>
+                        )}
+                        {item.entryKind === 'pay_tx' && (
+                          <span className="import-tag info">✅ Dar Baixa (Marcar Pago)</span>
+                        )}
+                        {item.entryKind === 'goal_deposit' && (
+                          <span className="badge-pill badge-emerald">🐷 Aporte na Caixinha</span>
+                        )}
+                        {item.entryKind === 'cdi_reserve' && (
+                          <span className="badge-pill badge-emerald">💰 Separar no CDI</span>
                         )}
                         {item.alreadyFundedInCdi && (
                           <span className="badge-pill badge-emerald">💰 CDI</span>

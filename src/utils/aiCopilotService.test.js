@@ -6,7 +6,8 @@ import {
   buildCommitPayloadFromAiDrafts,
   runLocalSmartFallback,
   getAiConfig,
-  isAiConfigured
+  isAiConfigured,
+  learnMemoryRulesFromDrafts
 } from './aiCopilotService';
 import { extractTransactionsFromOcrOrPdfText } from './localMediaReader';
 
@@ -199,5 +200,107 @@ describe('aiCopilotService', () => {
     expect(parsedPix[0].amount).toBe(74.5);
     expect(parsedPix[0].paymentMethod).toBe('PIX');
     expect(parsedPix[0].status).toBe('paid');
+  });
+
+  it('supports open Uber/Ceasa tank logs, bill payoff, goal deposit, consultative queries, and habit memory', () => {
+    const richState = {
+      ...mockState,
+      couple: {
+        ...mockState.couple,
+        partner1Income: 5000,
+        partner2Income: 3000,
+        aiMemoryRules: {}
+      },
+      extraIncomes: [
+        {
+          id: 'tank-open-1',
+          type: 'uber',
+          title: 'Tanque 08/12',
+          date: '2026-11-08',
+          owner: 'partner1',
+          fuelCost: 200,
+          tankLogs: [],
+          tankClosed: false,
+          status: 'pending'
+        }
+      ],
+      goals: [
+        { id: 'goal-trip', title: 'Viagem de Férias', currentAmount: 1000, targetAmount: 5000 }
+      ],
+      transactions: [
+        ...mockState.transactions,
+        {
+          id: 'tx-net-pending',
+          type: 'expense',
+          title: 'Internet Fibra',
+          amount: 120,
+          dueDate: '2026-11-15',
+          status: 'pending',
+          paymentMethod: 'PIX'
+        }
+      ]
+    };
+
+    // 1. Pergunta consultiva
+    const consult = runLocalSmartFallback({
+      userMessage: 'Posso comprar uma TV de R$ 1.200 em 6x?',
+      state: richState
+    });
+    expect(consult.mode).toBe('keep');
+    expect(consult.reply).toContain('Simulação');
+
+    // 2. Lançamento direto no Tanque Uber aberto
+    const uberTurn = runLocalSmartFallback({
+      userMessage: 'Fiz 190 na Uber hoje',
+      state: richState
+    });
+    expect(uberTurn.items).toHaveLength(1);
+    expect(uberTurn.items[0].entryKind).toBe('tank_log');
+    expect(uberTurn.items[0].targetTankId).toBe('tank-open-1');
+    const uberCommit = buildCommitPayloadFromAiDrafts(uberTurn.items, richState);
+    expect(uberCommit.tankLogsToAdd).toHaveLength(1);
+    expect(uberCommit.tankLogsToAdd[0].logEntry.amount).toBe(190);
+
+    // 3. Dar baixa em conta pendente + Aporte em Caixinha
+    const payTurn = runLocalSmartFallback({
+      userMessage: 'Paguei a Internet Fibra',
+      state: richState
+    });
+    expect(payTurn.items[0].entryKind).toBe('pay_tx');
+    expect(payTurn.items[0].targetTxId).toBe('tx-net-pending');
+
+    const goalTurn = runLocalSmartFallback({
+      userMessage: 'Guardei 300 na Caixinha da Viagem',
+      state: richState
+    });
+    expect(goalTurn.items[0].entryKind).toBe('goal_deposit');
+    expect(goalTurn.items[0].targetGoalId).toBe('goal-trip');
+
+    // 4. Memória de hábitos do casal aprende e reaplica automaticamente
+    const learned = learnMemoryRulesFromDrafts(
+      [
+        {
+          entryKind: 'single',
+          title: 'Petshop Amigo',
+          category: 'outros',
+          owner: 'partner2',
+          paymentMethod: 'Cartão de Crédito',
+          cardId: 'card-inter',
+          selected: true
+        }
+      ],
+      richState
+    );
+    const stateWithMemory = {
+      ...richState,
+      couple: { ...richState.couple, aiMemoryRules: learned }
+    };
+    const nextDraft = normalizeAiDraftItems(
+      [{ title: 'Petshop Amigo Filial', amount: 95, type: 'expense' }],
+      stateWithMemory
+    );
+    expect(nextDraft[0].category).toBe('outros');
+    expect(nextDraft[0].owner).toBe('partner2');
+    expect(nextDraft[0].cardId).toBe('card-inter');
   });
 });
