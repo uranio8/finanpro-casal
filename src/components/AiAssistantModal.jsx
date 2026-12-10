@@ -13,8 +13,11 @@ import {
   prepareAiAttachment,
   sendCopilotTurn,
   normalizeAiDraftItems,
-  buildCommitPayloadFromAiDrafts
+  buildCommitPayloadFromAiDrafts,
+  buildProactiveInsights
 } from '../utils/aiCopilotService';
+
+const AI_SESSION_KEY = 'finanpro_ai_session_v1';
 
 function renderInlineRichText(line) {
   const parts = String(line || '').split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g);
@@ -41,6 +44,7 @@ function renderRichAiText(text) {
 export default function AiAssistantModal({
   state,
   onSaveSharedAiConfig,
+  onRemoveAiMemoryRule,
   onApplyAiCommitPayload,
   onClose
 }) {
@@ -51,26 +55,113 @@ export default function AiAssistantModal({
   const [showConfigPanel, setShowConfigPanel] = useState(false);
   const [mobilePane, setMobilePane] = useState('chat'); // 'chat' | 'drafts'
   const [isDragging, setIsDragging] = useState(false);
+  const [copiedMsgId, setCopiedMsgId] = useState(null);
 
-  const [messages, setMessages] = useState(() => [
-    {
+  const buildWelcomeMessage = () => {
+    const insights = buildProactiveInsights(state);
+    const lines = [
+      `Olá, ${couple.partner1Name} & ${couple.partner2Name}! ✨ Envie um **print (Ctrl+V)**, **foto de cupom**, **fatura em PDF** ou fale/digite o que deseja lançar.`
+    ];
+    const alerts = [];
+    if (insights.overdue.length > 0) {
+      alerts.push(`⚠️ **${insights.overdue.length} conta(s) vencida(s)** neste mês.`);
+    }
+    if (insights.dueSoon.length > 0) {
+      alerts.push(
+        `⏰ **${insights.dueSoon.length} conta(s) vencem em até 3 dias** (${insights.dueSoon
+          .slice(0, 2)
+          .map((d) => d.title)
+          .join(', ')}).`
+      );
+    }
+    if (insights.overBudgetCats.length > 0) {
+      const top = insights.overBudgetCats[0];
+      alerts.push(`📊 **${top.name}** já atingiu **${top.pct}%** do teto mensal.`);
+    }
+    if (insights.reliefTotal > 0) {
+      alerts.push(
+        `🎉 **Alívio de Caixa:** ${insights.reliefCommitments.length} parcelamento(s) encerram em breve, liberando **+${formatCurrency(insights.reliefTotal)}/mês**!`
+      );
+    }
+    if (alerts.length > 0) {
+      lines.push('', '**Raio-X Rápido do Mês:**', ...alerts);
+    }
+    return {
       id: 'welcome-msg',
       role: 'assistant',
-      text: `Olá, ${couple.partner1Name} & ${couple.partner2Name}! ✨ Envie um **print (Ctrl+V)**, **foto de cupom**, **fatura/extrato em PDF** ou me conte em texto o que deseja lançar. Depois você pode conversar comigo para ajustar cartões, parcelas, entradas ou divisão antes de confirmar!`
+      text: lines.join('\n')
+    };
+  };
+
+  const [messages, setMessages] = useState(() => {
+    try {
+      const raw = localStorage.getItem(AI_SESSION_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed?.messages) && parsed.messages.length > 0) {
+          return parsed.messages;
+        }
+      }
+    } catch {
+      // ignore storage error
     }
-  ]);
+    return [buildWelcomeMessage()];
+  });
 
   const [inputText, setInputText] = useState('');
   const [pendingAttachments, setPendingAttachments] = useState([]);
-  const [stagedDrafts, setStagedDrafts] = useState([]);
+  const [stagedDrafts, setStagedDrafts] = useState(() => {
+    try {
+      const raw = localStorage.getItem(AI_SESSION_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed?.stagedDrafts)) {
+          return parsed.stagedDrafts;
+        }
+      }
+    } catch {
+      // ignore storage error
+    }
+    return [];
+  });
   const [isSending, setIsSending] = useState(false);
   const [isListening, setIsListening] = useState(false);
+  const [handsFreeVoice, setHandsFreeVoice] = useState(false);
   const [errorBanner, setErrorBanner] = useState('');
 
   const fileInputRef = useRef(null);
   const cameraInputRef = useRef(null);
   const recognitionRef = useRef(null);
+  const latestTranscriptRef = useRef('');
   const chatEndRef = useRef(null);
+
+  // Persiste histórico recente e rascunhos para não perder ao fechar o modal
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        AI_SESSION_KEY,
+        JSON.stringify({
+          messages: messages.slice(-20).map((m) => ({ ...m, attachmentsMeta: undefined })),
+          stagedDrafts
+        })
+      );
+    } catch {
+      // ignore quota error
+    }
+  }, [messages, stagedDrafts]);
+
+  const handleResetChatSession = () => {
+    const fresh = [buildWelcomeMessage()];
+    setMessages(fresh);
+    setStagedDrafts([]);
+    setPendingAttachments([]);
+    setErrorBanner('');
+    try {
+      localStorage.removeItem(AI_SESSION_KEY);
+    } catch {
+      // ignore
+    }
+  };
 
   const speechSupported =
     typeof window !== 'undefined' &&
@@ -110,13 +201,17 @@ export default function AiAssistantModal({
     rec.interimResults = true;
     rec.maxAlternatives = 1;
 
-    rec.onstart = () => setIsListening(true);
+    rec.onstart = () => {
+      latestTranscriptRef.current = '';
+      setIsListening(true);
+    };
     rec.onresult = (event) => {
       const transcript = Array.from(event.results || [])
         .map((r) => r[0]?.transcript || '')
         .join(' ')
         .trim();
       if (transcript) {
+        latestTranscriptRef.current = transcript;
         setInputText(transcript);
       }
     };
@@ -126,6 +221,12 @@ export default function AiAssistantModal({
     };
     rec.onend = () => {
       setIsListening(false);
+      if (handsFreeVoice && latestTranscriptRef.current.trim()) {
+        const spoken = latestTranscriptRef.current.trim();
+        latestTranscriptRef.current = '';
+        setInputText('');
+        handleSendMessage(spoken);
+      }
     };
 
     recognitionRef.current = rec;
@@ -264,6 +365,7 @@ export default function AiAssistantModal({
           id: `a-${Date.now()}`,
           role: 'assistant',
           text: response.reply,
+          whatsappShareText: response.whatsappShareText || '',
           usedFallback: response.usedFallback
         }
       ]);
@@ -396,10 +498,21 @@ export default function AiAssistantModal({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            {messages.length > 1 && (
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                title="Limpar conversa e iniciar novo atendimento"
+                onClick={handleResetChatSession}
+              >
+                <i className="fa-solid fa-rotate-left"></i>{' '}
+                <span className="hide-xs">Nova Conversa</span>
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-sm btn-soft"
-              title="Opções avançadas de motor IA (opcional — o modo automático já funciona sem chave)"
+              title="Opções avançadas de motor IA e memória aprendida do casal"
               onClick={() => setShowConfigPanel((prev) => !prev)}
             >
               <i className="fa-solid fa-sliders"></i>{' '}
@@ -520,6 +633,35 @@ export default function AiAssistantModal({
                 </button>
               </div>
             </div>
+
+            {/* PAINEL DE REGRAS APRENDIDAS PELO CASAL */}
+            {Object.keys(couple?.aiMemoryRules || {}).length > 0 && (
+              <div className="ai-memory-rules-box">
+                <small style={{ fontWeight: 700, color: 'var(--text-secondary)', display: 'block', marginBottom: '6px' }}>
+                  🧠 Memória Aprendida do Casal ({Object.keys(couple.aiMemoryRules).length} regra(s)):
+                </small>
+                <div className="ai-memory-chips">
+                  {Object.entries(couple.aiMemoryRules).map(([kw, rule]) => {
+                    const catName =
+                      expenseCategories.find((c) => c.id === rule.category)?.name || rule.category;
+                    return (
+                      <span key={kw} className="ai-memory-chip">
+                        <strong>{kw}</strong> → {catName}
+                        {onRemoveAiMemoryRule && (
+                          <button
+                            type="button"
+                            aria-label={`Remover regra ${kw}`}
+                            onClick={() => onRemoveAiMemoryRule(kw)}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </form>
         )}
 
@@ -580,6 +722,27 @@ export default function AiAssistantModal({
                       </div>
                     )}
                     <div className="ai-bubble-text">{renderRichAiText(msg.text)}</div>
+                    {msg.whatsappShareText && (
+                      <div style={{ marginTop: '8px' }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-emerald-whatsapp"
+                          style={{ padding: '4px 11px', fontSize: '11.5px', borderRadius: '999px' }}
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(msg.whatsappShareText);
+                              setCopiedMsgId(msg.id);
+                              setTimeout(() => setCopiedMsgId(null), 2400);
+                            } catch {
+                              // ignore clipboard error
+                            }
+                          }}
+                        >
+                          <i className="fa-brands fa-whatsapp"></i>{' '}
+                          {copiedMsgId === msg.id ? 'Copiado p/ WhatsApp!' : 'Copiar p/ WhatsApp'}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}
@@ -712,16 +875,27 @@ export default function AiAssistantModal({
 
                 <div className="ai-composer-tools-right">
                   {speechSupported && (
-                    <button
-                      type="button"
-                      className={`ai-tool-pill ${isListening ? 'mic-recording' : ''}`}
-                      title={isListening ? 'Parar gravação de voz' : 'Falar comando por voz'}
-                      aria-label={isListening ? 'Parar microfone' : 'Falar por voz'}
-                      onClick={handleToggleVoice}
-                    >
-                      <i className={`fa-solid ${isListening ? 'fa-stop' : 'fa-microphone'}`}></i>
-                      <span>{isListening ? 'Parar' : 'Falar'}</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className={`ai-tool-pill ${handsFreeVoice ? 'handsfree-on' : ''}`}
+                        title="Quando ativo, envia automaticamente assim que você terminar de falar"
+                        onClick={() => setHandsFreeVoice((prev) => !prev)}
+                      >
+                        <i className="fa-solid fa-bolt"></i>
+                        <span className="hide-xs">Mãos Livres</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`ai-tool-pill ${isListening ? 'mic-recording' : ''}`}
+                        title={isListening ? 'Parar gravação de voz' : 'Falar comando por voz'}
+                        aria-label={isListening ? 'Parar microfone' : 'Falar por voz'}
+                        onClick={handleToggleVoice}
+                      >
+                        <i className={`fa-solid ${isListening ? 'fa-stop' : 'fa-microphone'}`}></i>
+                        <span>{isListening ? 'Parar' : 'Falar'}</span>
+                      </button>
+                    </>
                   )}
 
                   <button
@@ -893,8 +1067,19 @@ export default function AiAssistantModal({
                             {item.qtySold > 0 ? ` (${item.qtySold}${item.unit || ''})` : ''}
                           </span>
                         )}
+                        {item.entryKind === 'close_tank' && (
+                          <span className="badge-pill badge-emerald">
+                            🔒 Fechar Tanque / Lote (Enviar p/ Saldo Livre)
+                          </span>
+                        )}
                         {item.entryKind === 'pay_tx' && (
                           <span className="import-tag info">✅ Dar Baixa (Marcar Pago)</span>
+                        )}
+                        {item.entryKind === 'edit_tx' && (
+                          <span className="import-tag info">✏️ Alterar Lançamento Existente</span>
+                        )}
+                        {item.entryKind === 'delete_tx' && (
+                          <span className="import-tag warning">🗑️ Excluir Lançamento</span>
                         )}
                         {item.entryKind === 'goal_deposit' && (
                           <span className="badge-pill badge-emerald">🐷 Aporte na Caixinha</span>

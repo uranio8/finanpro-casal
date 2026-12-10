@@ -332,6 +332,23 @@ export default function App() {
     }
   };
 
+  const handleRemoveAiMemoryRule = (keyword) => {
+    if (!keyword) return;
+    setState((prev) => {
+      const nextRules = { ...(prev.couple?.aiMemoryRules || {}) };
+      delete nextRules[keyword];
+      return {
+        ...prev,
+        couple: {
+          ...prev.couple,
+          aiMemoryRules: nextRules,
+          updatedAt: new Date().toISOString()
+        }
+      };
+    });
+    showToast(`Regra "${keyword}" removida da memória da IA.`);
+  };
+
   const handleOpenNewTransaction = (type = 'expense', preselectedCardId = null) => {
     const chosenCard =
       (preselectedCardId && state.cards.find((c) => c.id === preselectedCardId)) ||
@@ -1641,7 +1658,10 @@ export default function App() {
       commitmentsToAdd = [],
       extraIncomesToAdd = [],
       tankLogsToAdd = [],
+      tanksToClose = [],
       txIdsToPay = [],
+      txEditsToApply = [],
+      txIdsToDelete = [],
       txIdsToFundCdi = [],
       goalDepositsToApply = [],
       learnedMemoryRules = null
@@ -1652,7 +1672,10 @@ export default function App() {
       commitmentsToAdd.length === 0 &&
       extraIncomesToAdd.length === 0 &&
       tankLogsToAdd.length === 0 &&
+      tanksToClose.length === 0 &&
       txIdsToPay.length === 0 &&
+      txEditsToApply.length === 0 &&
+      txIdsToDelete.length === 0 &&
       txIdsToFundCdi.length === 0 &&
       goalDepositsToApply.length === 0
     ) {
@@ -1676,6 +1699,7 @@ export default function App() {
           ? [...extraIncomesToAdd, ...(prev.extraIncomes || [])]
           : [...(prev.extraIncomes || [])];
       let nextGoals = [...(prev.goals || [])];
+      const nextDeletedIds = { ...(prev.deletedIds || {}) };
       const affectedExtraYms = new Set(
         extraIncomesToAdd.map((i) => (i.date ? i.date.slice(0, 7) : prev.selectedMonth)).filter(Boolean)
       );
@@ -1718,6 +1742,58 @@ export default function App() {
         });
       }
 
+      // 1B. Fechar Tanques Uber ou Lotes Ceasa abertos (e opcionalmente guardar manutenção na Caixinha)
+      if (tanksToClose.length > 0) {
+        tanksToClose.forEach(({ targetTankId, transferMaintToGoal }) => {
+          const targetItem = nextExtraIncomes.find((i) => i.id === targetTankId);
+          if (!targetItem) return;
+          if (targetItem.date) affectedExtraYms.add(targetItem.date.slice(0, 7));
+
+          const bd = computeUberItemBreakdown(targetItem);
+          const maintAmt =
+            transferMaintToGoal &&
+            targetItem.type === 'uber' &&
+            !targetItem.maintenanceTransferredToGoal
+              ? Number(bd.maintenanceReserve || 0)
+              : 0;
+
+          if (maintAmt > 0) {
+            const existingGoal = nextGoals.find((g) => {
+              const t = (g.title || '').toLowerCase();
+              return (
+                t.includes('manutenção') ||
+                t.includes('manutencao') ||
+                t.includes('uber') ||
+                t.includes('revisão')
+              );
+            });
+            if (existingGoal) {
+              nextGoals = nextGoals.map((g) =>
+                g.id === existingGoal.id
+                  ? {
+                      ...g,
+                      currentAmount: Number((Number(g.currentAmount || 0) + maintAmt).toFixed(2)),
+                      updatedAt: nowIso
+                    }
+                  : g
+              );
+            }
+          }
+
+          nextExtraIncomes = nextExtraIncomes.map((item) =>
+            item.id === targetTankId
+              ? {
+                  ...item,
+                  tankClosed: true,
+                  status: 'received',
+                  ...(maintAmt > 0 ? { maintenanceTransferredToGoal: true } : {}),
+                  updatedAt: nowIso
+                }
+              : item
+          );
+        });
+      }
+
       // 2. Dar baixa em contas pendentes existentes
       if (txIdsToPay.length > 0) {
         const payMap = new Map(txIdsToPay.map((p) => [p.txId, p.paidDate]));
@@ -1731,6 +1807,31 @@ export default function App() {
               }
             : t
         );
+      }
+
+      // 2B. Editar valor/status de lançamentos existentes
+      if (txEditsToApply.length > 0) {
+        const editMap = new Map(txEditsToApply.map((e) => [e.txId, e]));
+        nextTransactions = nextTransactions.map((t) => {
+          const ed = editMap.get(t.id);
+          if (!ed) return t;
+          return {
+            ...t,
+            ...(ed.amount > 0 ? { amount: ed.amount } : {}),
+            ...(ed.status ? { status: ed.status } : {}),
+            isCustomEdited: true,
+            updatedAt: nowIso
+          };
+        });
+      }
+
+      // 2C. Excluir lançamentos existentes com registro em deletedIds
+      if (txIdsToDelete.length > 0) {
+        const delSet = new Set(txIdsToDelete.map((d) => d.txId));
+        delSet.forEach((id) => {
+          nextDeletedIds[id] = nowIso;
+        });
+        nextTransactions = nextTransactions.filter((t) => !delSet.has(t.id));
       }
 
       // 3. Separar compras existentes no CDI
@@ -1787,6 +1888,7 @@ export default function App() {
 
       let nextState = {
         ...prev,
+        deletedIds: nextDeletedIds,
         couple: learnedMemoryRules
           ? {
               ...prev.couple,
@@ -3750,6 +3852,7 @@ export default function App() {
           <AiAssistantModal
             state={state}
             onSaveSharedAiConfig={handleSaveSharedAiConfig}
+            onRemoveAiMemoryRule={handleRemoveAiMemoryRule}
             onApplyAiCommitPayload={handleApplyAiCommitPayload}
             onClose={() => setIsAiAssistantOpen(false)}
           />

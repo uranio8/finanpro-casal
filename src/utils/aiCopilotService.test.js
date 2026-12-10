@@ -7,7 +7,9 @@ import {
   runLocalSmartFallback,
   getAiConfig,
   isAiConfigured,
-  learnMemoryRulesFromDrafts
+  learnMemoryRulesFromDrafts,
+  buildProactiveInsights,
+  buildWhatsappCoupleSummary
 } from './aiCopilotService';
 import { extractTransactionsFromOcrOrPdfText } from './localMediaReader';
 
@@ -302,5 +304,91 @@ describe('aiCopilotService', () => {
     expect(nextDraft[0].category).toBe('outros');
     expect(nextDraft[0].owner).toBe('partner2');
     expect(nextDraft[0].cardId).toBe('card-inter');
+  });
+
+  it('supports proactive insights, WhatsApp summary, closing tanks, editing/deleting transactions, and receipt category split', () => {
+    const richState = {
+      ...mockState,
+      couple: { ...mockState.couple, partner1Income: 5000, partner2Income: 3000 },
+      categoryBudgets: { mercado: 500 },
+      commitments: [
+        {
+          id: 'comm-pc',
+          title: 'Computador Novo',
+          type: 'installment',
+          monthlyAmount: 300,
+          endDate: '2026-12-15'
+        }
+      ],
+      extraIncomes: [
+        {
+          id: 'tank-open-2',
+          type: 'uber',
+          title: 'Tanque 10/12',
+          date: '2026-11-10',
+          owner: 'partner1',
+          fuelCost: 150,
+          tankLogs: [{ id: 'l1', date: '2026-11-10', kind: 'earning', amount: 350 }],
+          tankClosed: false,
+          status: 'pending'
+        }
+      ],
+      transactions: [
+        ...mockState.transactions.map((t) => ({ ...t, category: 'mercado' })),
+        {
+          id: 'tx-pc-4',
+          commitmentId: 'comm-pc',
+          type: 'expense',
+          title: 'Computador Novo',
+          amount: 300,
+          dueDate: '2026-11-15',
+          status: 'pending',
+          installmentNumber: 4
+        },
+        {
+          id: 'tx-luz',
+          type: 'expense',
+          title: 'Conta de Luz',
+          amount: 160,
+          dueDate: '2026-11-15',
+          status: 'pending'
+        }
+      ]
+    };
+
+    // 1. Raio-X proativo: Mercado (420.50 / 500 = 84% >= 80%) + Alívio de Caixa (+300)
+    const insights = buildProactiveInsights(richState);
+    expect(insights.overBudgetCats.some((c) => c.id === 'mercado' && c.pct >= 80)).toBe(true);
+    expect(insights.reliefTotal).toBe(300);
+
+    // 2. Resumo WhatsApp
+    const waTurn = runLocalSmartFallback({ userMessage: 'Gera resumo whatsapp do casal', state: richState });
+    expect(waTurn.whatsappShareText).toContain('Resumo FinanPro');
+    expect(buildWhatsappCoupleSummary(richState)).toContain('Divisão da Casa');
+
+    // 3. Fechar Tanque Uber aberto
+    const closeTurn = runLocalSmartFallback({ userMessage: 'Fecha o tanque de Uber', state: richState });
+    expect(closeTurn.items[0].entryKind).toBe('close_tank');
+    const closeCommit = buildCommitPayloadFromAiDrafts(closeTurn.items, richState);
+    expect(closeCommit.tanksToClose).toHaveLength(1);
+
+    // 4. Editar e Excluir lançamento existente
+    const editTurn = runLocalSmartFallback({ userMessage: 'Muda a Conta de Luz para 195', state: richState });
+    expect(editTurn.items[0].entryKind).toBe('edit_tx');
+    expect(editTurn.items[0].amount).toBe(195);
+
+    const delTurn = runLocalSmartFallback({ userMessage: 'Apaga a Conta de Luz', state: richState });
+    expect(delTurn.items[0].entryKind).toBe('delete_tx');
+    expect(delTurn.items[0].targetTxId).toBe('tx-luz');
+
+    // 5. Split de Cupom Fiscal por Categoria
+    const receiptText = `
+      CUPOM FISCAL 09/12/2026
+      ARROZ TIO JOAO 32,90
+      DIPIRONA SODICA 18,50
+    `;
+    const splitItems = extractTransactionsFromOcrOrPdfText(receiptText, 'cupom.jpg', richState);
+    expect(splitItems.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(splitItems.map((i) => i.category)).size).toBeGreaterThanOrEqual(2);
   });
 });

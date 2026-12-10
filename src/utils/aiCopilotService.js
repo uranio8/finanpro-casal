@@ -10,7 +10,10 @@ import {
   getMonthlyExtraNetSummary,
   getMonthlyCdiReserveSummary,
   computeUberItemBreakdown,
-  isAutoSalaryTransaction
+  isAutoSalaryTransaction,
+  getDaysDiffFromToday,
+  getMonthLabel,
+  shiftYearMonth
 } from './formatters';
 import {
   parseStatementText,
@@ -248,6 +251,118 @@ export function learnMemoryRulesFromDrafts(drafts = [], state = {}) {
     };
   });
   return existing;
+}
+
+export function buildProactiveInsights(state = {}) {
+  const selectedMonth = state?.selectedMonth || '2026-12';
+  const transactions = state?.transactions || [];
+  const commitments = state?.commitments || [];
+  const budgets = state?.categoryBudgets || {};
+  const categories = getCategories(state);
+
+  const monthExpenses = transactions.filter(
+    (t) => t.type === 'expense' && t.dueDate && t.dueDate.startsWith(selectedMonth)
+  );
+
+  const overdue = [];
+  const dueSoon = [];
+  monthExpenses
+    .filter((t) => t.status === 'pending')
+    .forEach((t) => {
+      const diff = getDaysDiffFromToday(t.dueDate);
+      if (diff !== null && diff < 0) overdue.push(t);
+      else if (diff !== null && diff >= 0 && diff <= 3) dueSoon.push({ ...t, diffDays: diff });
+    });
+
+  const overBudgetCats = categories
+    .map((cat) => {
+      const limit = Number(budgets[cat.id] || 0);
+      if (limit <= 0) return null;
+      const spent = monthExpenses
+        .filter((t) => t.category === cat.id)
+        .reduce((a, t) => a + Number(t.amount || 0), 0);
+      const pct = Math.round((spent / limit) * 100);
+      return pct >= 80 ? { id: cat.id, name: cat.name, spent, limit, pct } : null;
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.pct - a.pct);
+
+  // Alívio de Caixa: parcelamentos ativos que encerram neste mês ou nos próximos 2 meses
+  const ym1 = shiftYearMonth(selectedMonth, 1);
+  const ym2 = shiftYearMonth(selectedMonth, 2);
+  const reliefCommitments = commitments
+    .filter((c) => {
+      if (c.isIndefinite || c.type !== 'installment' || !c.endDate) return false;
+      const endYm = c.endDate.slice(0, 7);
+      return endYm >= selectedMonth && endYm <= ym2;
+    })
+    .map((c) => ({
+      title: c.title,
+      endYm: c.endDate.slice(0, 7),
+      monthlyAmount: Number(c.monthlyAmount || 0)
+    }))
+    .filter((c) => c.monthlyAmount > 0);
+
+  const reliefTotal = Number(
+    reliefCommitments.reduce((a, c) => a + c.monthlyAmount, 0).toFixed(2)
+  );
+
+  return {
+    overdue,
+    dueSoon,
+    overBudgetCats,
+    reliefCommitments,
+    reliefTotal
+  };
+}
+
+export function buildWhatsappCoupleSummary(state = {}) {
+  const couple = state?.couple || {};
+  const p1 = couple.partner1Name || 'Wesley';
+  const p2 = couple.partner2Name || 'Beatriz';
+  const selectedMonth = state?.selectedMonth || '2026-12';
+  const snap = buildFinancialSnapshotSummary(state);
+  const monthTxs = (state?.transactions || []).filter(
+    (t) => t.dueDate && t.dueDate.startsWith(selectedMonth)
+  );
+
+  const eff = getEffectiveMonthIncome(state, selectedMonth);
+  const extra = getMonthlyExtraNetSummary(state, selectedMonth);
+  const p1Inc = eff.partner1Income + extra.p1ReceivedNet;
+  const p2Inc = eff.partner2Income + extra.p2ReceivedNet;
+  const totalInc = p1Inc + p2Inc;
+  const p1Ratio =
+    couple.splitMode === 'equal' ? 0.5 : totalInc > 0 ? p1Inc / totalInc : 0.5;
+  const p2Ratio = 1 - p1Ratio;
+
+  const jointExpenses = monthTxs.filter(
+    (t) => t.type === 'expense' && t.owner === 'joint' && t.category !== 'dizimo'
+  );
+  const totalJoint = jointExpenses.reduce((a, t) => a + Number(t.amount || 0), 0);
+  const p1PaidJoint = jointExpenses
+    .filter((t) => t.paidBy === 'partner1')
+    .reduce((a, t) => a + Number(t.amount || 0), 0);
+  const diff = Number((p1PaidJoint - totalJoint * p1Ratio).toFixed(2));
+
+  const fmt = (v) => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  const settlementLine =
+    Math.abs(diff) < 1
+      ? '✅ Contas da casa 100% empatadas neste mês!'
+      : diff > 0
+      ? `🤝 *${p2}* transfere *${fmt(diff)}* para *${p1}*`
+      : `🤝 *${p1}* transfere *${fmt(Math.abs(diff))}* para *${p2}*`;
+
+  return [
+    `💑 *Resumo FinanPro! — ${getMonthLabel(selectedMonth)}*`,
+    ``,
+    `💰 *Renda Total:* ${fmt(snap.totalIncome)}`,
+    `🧾 *Despesas:* ${fmt(snap.totalExpense)} (Pagas: ${fmt(snap.paidExpense)} · Faltam: ${fmt(snap.pendingExpense)})`,
+    `✨ *Saldo Livre Previsto:* ${fmt(snap.freeBalance)}`,
+    ``,
+    `🏠 *Divisão da Casa (${Math.round(p1Ratio * 100)}% / ${Math.round(p2Ratio * 100)}%):*`,
+    `• Total Conjunto: ${fmt(totalJoint)}`,
+    `• ${settlementLine}`
+  ].join('\n');
 }
 
 export function buildFinancialSnapshotSummary(state = {}) {
@@ -537,7 +652,10 @@ export function normalizeAiDraftItems(rawItems = [], state = {}) {
         'indefinite',
         'extra_income',
         'tank_log',
+        'close_tank',
         'pay_tx',
+        'edit_tx',
+        'delete_tx',
         'goal_deposit',
         'cdi_reserve'
       ].includes(raw.entryKind)
@@ -709,6 +827,7 @@ export function normalizeAiDraftItems(rawItems = [], state = {}) {
         fruitId: raw.fruitId || null,
         qtySold: Number(raw.qtySold) > 0 ? Number(raw.qtySold) : 0,
         unit: raw.unit || '',
+        transferMaintToGoal: Boolean(raw.transferMaintToGoal),
         targetTxId: raw.targetTxId || '',
         targetGoalId: raw.targetGoalId || '',
         recordAsTransaction: raw.recordAsTransaction !== false,
@@ -727,9 +846,15 @@ export function normalizeAiDraftItems(rawItems = [], state = {}) {
   );
 
   return normalized.map((item, idx) => {
-    const isActionKind = ['tank_log', 'pay_tx', 'goal_deposit', 'cdi_reserve'].includes(
-      item.entryKind
-    );
+    const isActionKind = [
+      'tank_log',
+      'close_tank',
+      'pay_tx',
+      'edit_tx',
+      'delete_tx',
+      'goal_deposit',
+      'cdi_reserve'
+    ].includes(item.entryKind);
     return {
       ...item,
       isDuplicate: isActionKind ? false : Boolean(withDupCheck[idx]?.isDuplicate),
@@ -754,7 +879,10 @@ export function buildCommitPayloadFromAiDrafts(drafts = [], state = {}) {
   const commitmentsToAdd = [];
   const extraIncomesToAdd = [];
   const tankLogsToAdd = [];
+  const tanksToClose = [];
   const txIdsToPay = [];
+  const txEditsToApply = [];
+  const txIdsToDelete = [];
   const txIdsToFundCdi = [];
   const goalDepositsToApply = [];
 
@@ -780,12 +908,37 @@ export function buildCommitPayloadFromAiDrafts(drafts = [], state = {}) {
       return;
     }
 
+    // 0A2. Fechar Tanque Uber ou Lote Ceasa aberto (envia p/ Dízimo, Manutenção e Saldo Livre)
+    if (d.entryKind === 'close_tank' && d.targetTankId) {
+      tanksToClose.push({
+        targetTankId: d.targetTankId,
+        transferMaintToGoal: Boolean(d.transferMaintToGoal)
+      });
+      return;
+    }
+
     // 0B. Dar baixa (Pago) em conta pendente existente
     if (d.entryKind === 'pay_tx' && d.targetTxId) {
       txIdsToPay.push({
         txId: d.targetTxId,
         paidDate: d.purchaseDate || d.dueDate || `${selectedMonth}-10`
       });
+      return;
+    }
+
+    // 0B2. Editar valor/status/título de lançamento existente
+    if (d.entryKind === 'edit_tx' && d.targetTxId) {
+      txEditsToApply.push({
+        txId: d.targetTxId,
+        amount: Number(Number(d.amount || 0).toFixed(2)),
+        status: d.status
+      });
+      return;
+    }
+
+    // 0B3. Excluir lançamento existente
+    if (d.entryKind === 'delete_tx' && d.targetTxId) {
+      txIdsToDelete.push({ txId: d.targetTxId });
       return;
     }
 
@@ -1062,7 +1215,10 @@ export function buildCommitPayloadFromAiDrafts(drafts = [], state = {}) {
     commitmentsToAdd,
     extraIncomesToAdd,
     tankLogsToAdd,
+    tanksToClose,
     txIdsToPay,
+    txEditsToApply,
+    txIdsToDelete,
     txIdsToFundCdi,
     goalDepositsToApply,
     learnedMemoryRules: learnMemoryRulesFromDrafts(selected, state)
@@ -1211,15 +1367,55 @@ export function runLocalSmartFallback({
     }
   }
 
-  // 3B. Perguntas consultivas sobre o mês, saldo livre, cartões e simulações "Posso Comprar?"
+  // 3B. Resumo para WhatsApp, Simulação de Antecipação e Perguntas Consultivas
   const snapshot = buildFinancialSnapshotSummary(state);
   const fmtBr = (n) =>
     Number(n || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
+  if (/\b(whatsapp|zap|mandar para|compartilhar.*acerto|resumo.*casal)\b/.test(normMsg)) {
+    const waText = buildWhatsappCoupleSummary(state);
+    return {
+      reply: waText,
+      whatsappShareText: waText,
+      mode: 'keep',
+      items: [],
+      usedFallback: true
+    };
+  }
+
+  if (/\b(antecipar|antecipacao)\b/.test(normMsg)) {
+    const commitments = (state?.commitments || []).filter(
+      (c) => !c.isIndefinite && c.type === 'installment'
+    );
+    const matchedComm = commitments.find((c) =>
+      normalizeTextForMatch(c.title)
+        .split(/\s+/)
+        .some((t) => t.length >= 4 && normMsg.includes(t))
+    );
+    if (matchedComm) {
+      const pendingParcels = (state?.transactions || []).filter(
+        (t) => t.commitmentId === matchedComm.id && t.status === 'pending' && t.installmentNumber !== 0
+      );
+      const countMatch = normMsg.match(/(\d+)\s*parcela/);
+      const nParc = countMatch
+        ? Math.min(pendingParcels.length, Math.max(1, parseInt(countMatch[1], 10)))
+        : Math.min(pendingParcels.length, 3);
+      const sumSelected = pendingParcels
+        .slice(-nParc)
+        .reduce((a, t) => a + Number(t.amount || 0), 0);
+      return {
+        reply: `⚡ **Simulação de Antecipação — ${matchedComm.title}:**\n• Parcelas restantes: **${pendingParcels.length}**\n• Valor somado das últimas **${nParc} parcela(s)**: **${fmtBr(sumSelected)}**\n• Se o banco der ~5% de desconto na antecipação, você economiza cerca de **${fmtBr(sumSelected * 0.05)}** e libera **${fmtBr(Number(matchedComm.monthlyAmount || 0))}/mês** mais cedo!`,
+        mode: 'keep',
+        items: [],
+        usedFallback: true
+      };
+    }
+  }
+
   const isConsultativeQuestion =
-    /\b(saldo livre|quanto.*(sobra|falta|gastar|posso)|qual cartao|melhor cartao|posso comprar|como esta.*mes|resumo do mes)\b/.test(
+    /\b(saldo livre|quanto.*(sobra|falta|gastar|posso)|qual cartao|melhor cartao|posso comprar|como esta.*mes|resumo do mes|alivio)\b/.test(
       normMsg
-    ) && !/\b(gastei|comprei|paguei|recebi|vendi|fiz|rodei|guardei)\b/.test(normMsg);
+    ) && !/\b(gastei|comprei|paguei|recebi|vendi|fiz|rodei|guardei|muda|altera|apaga|exclui|fecha)\b/.test(normMsg);
 
   if (isConsultativeQuestion) {
     const simAmtMatch = userMessage.match(/(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})|\d+(?:\.\d{1,2})?)/i);
@@ -1272,7 +1468,117 @@ export function runLocalSmartFallback({
       ? `${todayYm}-${String(today.getDate()).padStart(2, '0')}`
       : buildSafeDueDate(selectedMonth, 10);
 
-  // 4A. Quitar conta pendente existente ("paguei a internet", "quitei o aluguel")
+  // 4A. Fechar Tanque Uber ou Lote Ceasa aberto ("fecha o tanque", "fechar lote")
+  if (/\b(fecha|fechar|encerrar)\b/.test(normMsg) && /\b(tanque|lote|frutas|uber)\b/.test(normMsg)) {
+    const wantsUber = /\b(uber|tanque)\b/.test(normMsg);
+    const wantsFruits = /\b(lote|frutas|ceasa)\b/.test(normMsg);
+    const targetOpen =
+      snapshot.openTanksAndBatches.find((t) =>
+        wantsFruits ? t.type === 'fruits' : wantsUber ? t.type === 'uber' : true
+      ) || snapshot.openTanksAndBatches[0];
+
+    if (targetOpen) {
+      const drafts = normalizeAiDraftItems(
+        [
+          {
+            entryKind: 'close_tank',
+            targetTankId: targetOpen.id,
+            transferMaintToGoal: /\b(caixinha|manutencao|guardar)\b/.test(normMsg),
+            type: 'income',
+            title: `Fechar ${targetOpen.title}`,
+            amount: Math.max(0.01, targetOpen.lucroLivre || 0.01),
+            purchaseDate: defaultActionDate,
+            dueDate: defaultActionDate,
+            respectExplicitDueDate: true,
+            owner: targetOpen.owner || 'partner1',
+            status: 'paid'
+          }
+        ],
+        state
+      );
+      return {
+        reply: `Preparei o fechamento de **${targetOpen.title}** (Lucro Livre apurado: **${fmtBr(targetOpen.lucroLivre)}**). Clique em **Confirmar** ao lado para contabilizar Dízimo, Oferta, Manutenção e enviar ao Saldo Livre!`,
+        mode: currentDrafts.length > 0 ? 'append' : 'replace',
+        items: drafts,
+        usedFallback: true
+      };
+    }
+  }
+
+  // 4A2. Excluir lançamento existente do mês ("apaga o iFood duplicado", "exclui mercado")
+  const monthAllTxs = (state?.transactions || []).filter(
+    (t) => t.dueDate && t.dueDate.startsWith(selectedMonth)
+  );
+  if (/\b(apaga|apagar|exclui|excluir|remover|deleta)\b/.test(normMsg) && !amountMatch && monthAllTxs.length > 0) {
+    const matchedTx = monthAllTxs.find((t) =>
+      normalizeTextForMatch(t.title)
+        .split(/\s+/)
+        .some((tok) => tok.length >= 3 && normMsg.includes(tok))
+    );
+    if (matchedTx) {
+      const drafts = normalizeAiDraftItems(
+        [
+          {
+            entryKind: 'delete_tx',
+            targetTxId: matchedTx.id,
+            type: matchedTx.type || 'expense',
+            title: `Excluir: ${matchedTx.title}`,
+            amount: Number(matchedTx.amount || 0),
+            purchaseDate: matchedTx.purchaseDate || matchedTx.dueDate,
+            dueDate: matchedTx.dueDate,
+            respectExplicitDueDate: true,
+            status: matchedTx.status || 'pending'
+          }
+        ],
+        state
+      );
+      return {
+        reply: `Encontrei **"${matchedTx.title}"** (${fmtBr(matchedTx.amount)}) para exclusão. Confira ao lado e clique em Confirmar para apagar com segurança!`,
+        mode: currentDrafts.length > 0 ? 'append' : 'replace',
+        items: drafts,
+        usedFallback: true
+      };
+    }
+  }
+
+  // 4A3. Editar valor de conta já lançada no mês ("muda a luz para 195", "altera internet para 130")
+  if (/\b(altera|alterar|muda|mudar|corrige|corrigir|atualiza)\b/.test(normMsg) && amountMatch && monthAllTxs.length > 0) {
+    let editStr = amountMatch[1];
+    if (editStr.includes(',') && editStr.includes('.')) editStr = editStr.replace(/\./g, '').replace(',', '.');
+    else if (editStr.includes(',')) editStr = editStr.replace(',', '.');
+    const newVal = Number(editStr);
+    const matchedTx = monthAllTxs.find((t) =>
+      normalizeTextForMatch(t.title)
+        .split(/\s+/)
+        .some((tok) => tok.length >= 3 && normMsg.includes(tok))
+    );
+    if (matchedTx && newVal > 0) {
+      const drafts = normalizeAiDraftItems(
+        [
+          {
+            entryKind: 'edit_tx',
+            targetTxId: matchedTx.id,
+            type: matchedTx.type || 'expense',
+            title: `Alterar ${matchedTx.title} (de ${fmtBr(matchedTx.amount)})`,
+            amount: newVal,
+            purchaseDate: matchedTx.purchaseDate || matchedTx.dueDate,
+            dueDate: matchedTx.dueDate,
+            respectExplicitDueDate: true,
+            status: matchedTx.status || 'pending'
+          }
+        ],
+        state
+      );
+      return {
+        reply: `Preparei a alteração de **"${matchedTx.title}"** para **${fmtBr(newVal)}**! Confirme ao lado para atualizar no mês.`,
+        mode: currentDrafts.length > 0 ? 'append' : 'replace',
+        items: drafts,
+        usedFallback: true
+      };
+    }
+  }
+
+  // 4A4. Quitar conta pendente existente ("paguei a internet", "quitei o aluguel")
   if (/\b(paguei|quitei|baixar|marcar como pago)\b/.test(normMsg) && snapshot.pendingBills.length > 0 && !amountMatch) {
     const matchedBills = snapshot.pendingBills.filter((b) => {
       const bNorm = normalizeTextForMatch(b.title);

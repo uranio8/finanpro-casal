@@ -158,6 +158,63 @@ export function extractTransactionsFromOcrOrPdfText(rawText, fileName = 'anexo',
 
   if (items.length > 0) return items.slice(0, 60);
 
+  // Tenta detectar múltiplos itens de cupom fiscal sem data em cada linha (Split de Nota por Categoria)
+  const dtAnyMatch = lines.join('\n').match(/(\d{2})\/(\d{2})\/(\d{2,4})/);
+  const receiptDate = dtAnyMatch
+    ? `${dtAnyMatch[3].length === 2 ? `20${dtAnyMatch[3]}` : dtAnyMatch[3]}-${dtAnyMatch[2]}-${dtAnyMatch[1]}`
+    : `${selectedMonth}-10`;
+  const receiptItemRegex = /^(.{3,48}?)\s+(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})$/i;
+  const groupedByCat = new Map();
+  let matchedLineCount = 0;
+
+  for (const line of lines) {
+    if (
+      /^(total|subtotal|valor\s+total|valor\s+a\s+pagar|troco|desconto|icms|tributos|dinheiro|cartao|pix)/i.test(
+        line
+      )
+    ) {
+      continue;
+    }
+    const rm = line.match(receiptItemRegex);
+    if (!rm) continue;
+    const itemDesc = rm[1].replace(/^\d+\s+/, '').trim();
+    const itemVal = parseBrNumber(rm[2]);
+    if (!itemDesc || itemVal <= 0 || itemVal > 20000) continue;
+
+    matchedLineCount += 1;
+    const catId = suggestCategorySmart(itemDesc) || 'outros';
+    if (!groupedByCat.has(catId)) {
+      groupedByCat.set(catId, { catId, total: 0, labels: [] });
+    }
+    const g = groupedByCat.get(catId);
+    g.total = Number((g.total + itemVal).toFixed(2));
+    if (g.labels.length < 3) g.labels.push(itemDesc);
+  }
+
+  if (matchedLineCount >= 2 && groupedByCat.size >= 2) {
+    const splitDrafts = [];
+    let idx = 0;
+    groupedByCat.forEach((g) => {
+      idx += 1;
+      splitDrafts.push({
+        draftId: `ocr-split-${Date.now()}-${idx}`,
+        entryKind: 'single',
+        type: 'expense',
+        title: `Cupom (${g.labels.join(', ')})`.slice(0, 55),
+        amount: g.total,
+        valueBasis: 'total',
+        purchaseDate: receiptDate,
+        paymentMethod: defaultCard ? 'Cartão de Crédito' : 'PIX',
+        cardId: defaultCard?.id || '',
+        category: g.catId,
+        owner: 'joint',
+        status: 'pending',
+        selected: true
+      });
+    });
+    return splitDrafts;
+  }
+
   // Fallback para comprovante único (PIX / Cupom Fiscal / Nota): busca Valor Total + Recebedor + Data
   const fullJoined = lines.join('\n');
   const totalMatch =
