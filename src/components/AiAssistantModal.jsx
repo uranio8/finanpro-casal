@@ -26,7 +26,7 @@ export default function AiAssistantModal({
   const expenseCategories = getCategories(state);
 
   const [aiConfig, setAiConfig] = useState(() => getAiConfig(state));
-  const [showConfigPanel, setShowConfigPanel] = useState(() => !isAiConfigured(getAiConfig(state)));
+  const [showConfigPanel, setShowConfigPanel] = useState(false);
   const [mobilePane, setMobilePane] = useState('chat'); // 'chat' | 'drafts'
   const [isDragging, setIsDragging] = useState(false);
 
@@ -292,15 +292,9 @@ export default function AiAssistantModal({
             <div>
               <h3 style={{ margin: 0 }}>Assistente IA FinanPro! (Prints, PDFs &amp; Conversa)</h3>
               <small style={{ color: 'var(--text-muted)', fontSize: '11.5px' }}>
-                {configured
-                  ? `Conectado (${
-                      aiConfig.provider === 'openai'
-                        ? 'OpenAI Vision'
-                        : aiConfig.provider === 'custom_proxy'
-                        ? 'Proxy Cloud'
-                        : aiConfig.model || 'Gemini 2.5 Flash'
-                    }) · Cole imagens com Ctrl+V ou solte PDFs aqui`
-                  : 'Modo Local Ativo · Configure sua chave gratuita Gemini para ler Prints e PDFs'}
+                {aiConfig.provider && aiConfig.provider !== 'auto' && configured
+                  ? 'Conectado (Motor Personalizado) · Cole imagens com Ctrl+V ou solte PDFs aqui'
+                  : 'Automático Ativo (Sem Chave) · Envie prints (Ctrl+V), PDFs, CSV/OFX ou texto'}
               </small>
             </div>
           </div>
@@ -308,11 +302,12 @@ export default function AiAssistantModal({
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <button
               type="button"
-              className={`btn btn-sm ${configured ? 'btn-outline' : 'btn-soft'}`}
+              className="btn btn-sm btn-outline"
+              title="Opções avançadas de motor IA (opcional — o modo automático já funciona sem chave)"
               onClick={() => setShowConfigPanel((prev) => !prev)}
             >
-              <i className="fa-solid fa-key text-emerald"></i>{' '}
-              {configured ? 'Chave IA' : 'Configurar Chave IA'}
+              <i className="fa-solid fa-sliders text-emerald"></i>{' '}
+              <span>Motor IA</span>
             </button>
             <button
               type="button"
@@ -325,30 +320,32 @@ export default function AiAssistantModal({
           </div>
         </div>
 
-        {/* PAINEL EXPANSÍVEL DE CONFIGURAÇÃO RÁPIDA DA CHAVE DE IA */}
+        {/* PAINEL OPCIONAL DE CONFIGURAÇÃO DO MOTOR IA (SEM CAMPO MODELO — 100% AUTOMÁTICO) */}
         {showConfigPanel && (
           <form onSubmit={handleSaveConfig} className="ai-config-drawer">
-            <div className="flex-between wrap" style={{ gap: '8px', marginBottom: '8px' }}>
+            <div className="flex-between wrap" style={{ gap: '8px', marginBottom: '10px' }}>
               <strong>
-                <i className="fa-solid fa-bolt text-emerald"></i> Configurar Motor Multimodal (Leitura de Prints, Fotos &amp; PDFs)
+                <i className="fa-solid fa-bolt text-emerald"></i> Motor de Leitura Inteligente (Seleção de Modelo Automática)
               </strong>
-              <a
-                href="https://aistudio.google.com/apikey"
-                target="_blank"
-                rel="noreferrer"
-                className="btn-link"
-                style={{ fontSize: '12px' }}
-              >
-                Gerar chave gratuita no Google AI Studio ↗
-              </a>
+              {aiConfig.provider === 'gemini' && (
+                <a
+                  href="https://aistudio.google.com/apikey"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn-link"
+                  style={{ fontSize: '12px' }}
+                >
+                  Gerar chave gratuita no Google AI Studio ↗
+                </a>
+              )}
             </div>
 
-            <div className="form-grid-3">
+            <div className={aiConfig.provider === 'auto' ? 'form-group' : 'form-grid-2'}>
               <div className="form-group" style={{ marginBottom: 0 }}>
-                <label htmlFor="ai-cfg-provider">Provedor</label>
+                <label htmlFor="ai-cfg-provider">Modo de Funcionamento</label>
                 <select
                   id="ai-cfg-provider"
-                  value={aiConfig.provider}
+                  value={aiConfig.provider || 'auto'}
                   onChange={(e) => {
                     const nextProv = e.target.value;
                     setAiConfig((prev) => ({
@@ -361,13 +358,14 @@ export default function AiAssistantModal({
                     }));
                   }}
                 >
-                  <option value="gemini">Google Gemini (Recomendado · Lê PDF e Imagem)</option>
-                  <option value="openai">OpenAI (GPT-4o-mini / Vision)</option>
+                  <option value="auto">✨ Automático (Sem Chave · Funciona Direto)</option>
+                  <option value="gemini">Google Gemini (Chave Própria)</option>
+                  <option value="openai">OpenAI (Chave Própria)</option>
                   <option value="custom_proxy">Supabase Edge Function / Proxy URL</option>
                 </select>
               </div>
 
-              {aiConfig.provider === 'custom_proxy' ? (
+              {aiConfig.provider === 'custom_proxy' && (
                 <div className="form-group" style={{ marginBottom: 0 }}>
                   <label htmlFor="ai-cfg-proxy">URL da Edge Function / Proxy *</label>
                   <input
@@ -378,7 +376,9 @@ export default function AiAssistantModal({
                     onChange={(e) => setAiConfig((prev) => ({ ...prev, proxyUrl: e.target.value }))}
                   />
                 </div>
-              ) : (
+              )}
+
+              {(aiConfig.provider === 'gemini' || aiConfig.provider === 'openai') && (
                 <div className="form-group" style={{ marginBottom: 0 }}>
                   <label htmlFor="ai-cfg-key">
                     Chave da API ({aiConfig.provider === 'openai' ? 'sk-...' : 'AIza...'}) *
@@ -389,23 +389,13 @@ export default function AiAssistantModal({
                     placeholder={
                       aiConfig.provider === 'openai'
                         ? 'Cole sua OpenAI API Key'
-                        : 'Cole sua Gemini API Key do Google AI Studio'
+                        : 'Cole sua Gemini API Key'
                     }
                     value={aiConfig.apiKey}
                     onChange={(e) => setAiConfig((prev) => ({ ...prev, apiKey: e.target.value }))}
                   />
                 </div>
               )}
-
-              <div className="form-group" style={{ marginBottom: 0 }}>
-                <label htmlFor="ai-cfg-model">Modelo</label>
-                <input
-                  id="ai-cfg-model"
-                  type="text"
-                  value={aiConfig.model}
-                  onChange={(e) => setAiConfig((prev) => ({ ...prev, model: e.target.value }))}
-                />
-              </div>
             </div>
 
             <div className="flex-between wrap" style={{ marginTop: '10px', gap: '10px' }}>
@@ -430,7 +420,7 @@ export default function AiAssistantModal({
                   Fechar
                 </button>
                 <button type="submit" className="btn btn-sm btn-primary">
-                  <i className="fa-solid fa-check"></i> Salvar Chave IA
+                  <i className="fa-solid fa-check"></i> Salvar Preferência
                 </button>
               </div>
             </div>

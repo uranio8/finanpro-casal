@@ -4,8 +4,11 @@ import {
   extractJsonFromAiResponse,
   normalizeAiDraftItems,
   buildCommitPayloadFromAiDrafts,
-  runLocalSmartFallback
+  runLocalSmartFallback,
+  getAiConfig,
+  isAiConfigured
 } from './aiCopilotService';
+import { extractTransactionsFromOcrOrPdfText } from './localMediaReader';
 
 const mockState = {
   selectedMonth: '2026-11',
@@ -167,5 +170,34 @@ describe('aiCopilotService', () => {
     expect(secondTurn.mode).toBe('replace');
     expect(secondTurn.items[0].cardId).toBe('card-inter');
     expect(secondTurn.items[0].status).toBe('paid');
+  });
+
+  it('defaults to keyless auto mode and parses OCR/PDF statement and PIX receipt text locally', () => {
+    const defaultCfg = getAiConfig(mockState);
+    expect(defaultCfg.provider).toBe('auto');
+    expect(isAiConfigured(defaultCfg)).toBe(true);
+
+    const invoiceText = `
+      05/12/2026 SUPERMERCADO ATACADAO 245,80
+      07/12/2026 MERCADO LIVRE 2/5 89,90
+    `;
+    const parsedLines = extractTransactionsFromOcrOrPdfText(invoiceText, 'fatura.pdf', mockState);
+    expect(parsedLines).toHaveLength(2);
+    expect(parsedLines[0].amount).toBe(245.8);
+    expect(parsedLines[1].entryKind).toBe('installment');
+    expect(parsedLines[1].installmentNumber).toBe(2);
+    expect(parsedLines[1].installmentsCount).toBe(5);
+
+    const pixReceiptText = `
+      Comprovante de Transferência PIX
+      Recebedor: Farmácia São João
+      Valor pago: R$ 74,50
+      Data: 08/12/2026
+    `;
+    const parsedPix = extractTransactionsFromOcrOrPdfText(pixReceiptText, 'pix.png', mockState);
+    expect(parsedPix).toHaveLength(1);
+    expect(parsedPix[0].amount).toBe(74.5);
+    expect(parsedPix[0].paymentMethod).toBe('PIX');
+    expect(parsedPix[0].status).toBe('paid');
   });
 });

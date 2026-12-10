@@ -60,7 +60,7 @@ serve(async (req) => {
 export function getAiConfig(state = null) {
   const shared = state?.couple?.sharedAiConfig || null;
   const defaults = {
-    provider: 'gemini', // 'gemini' | 'openai' | 'custom_proxy'
+    provider: 'auto', // 'auto' (sem chave!) | 'gemini' | 'openai' | 'custom_proxy'
     apiKey: '',
     model: 'gemini-2.5-flash',
     proxyUrl: '',
@@ -76,7 +76,7 @@ export function getAiConfig(state = null) {
           ...defaults,
           ...parsed,
           apiKey: (parsed.apiKey || shared?.apiKey || '').trim(),
-          provider: parsed.provider || shared?.provider || 'gemini',
+          provider: parsed.provider || shared?.provider || 'auto',
           model: parsed.model || shared?.model || 'gemini-2.5-flash',
           proxyUrl: (parsed.proxyUrl || shared?.proxyUrl || '').trim()
         };
@@ -87,7 +87,7 @@ export function getAiConfig(state = null) {
     // ignore storage read error
   }
 
-  if (shared && (shared.apiKey || shared.proxyUrl)) {
+  if (shared && (shared.apiKey || shared.proxyUrl || shared.provider)) {
     return {
       ...defaults,
       ...shared,
@@ -99,7 +99,7 @@ export function getAiConfig(state = null) {
 
 export function saveAiConfig(config = {}) {
   const clean = {
-    provider: config.provider || 'gemini',
+    provider: config.provider || 'auto',
     apiKey: (config.apiKey || '').trim(),
     model: (config.model || 'gemini-2.5-flash').trim(),
     proxyUrl: (config.proxyUrl || '').trim(),
@@ -116,7 +116,7 @@ export function saveAiConfig(config = {}) {
 }
 
 export function isAiConfigured(cfg) {
-  if (!cfg) return false;
+  if (!cfg || !cfg.provider || cfg.provider === 'auto') return true;
   if (cfg.provider === 'custom_proxy') {
     return Boolean(cfg.proxyUrl && cfg.proxyUrl.startsWith('http'));
   }
@@ -867,16 +867,16 @@ export function runLocalSmartFallback({
     };
   }
 
-  // 2. Se enviou imagem ou PDF sem chave configurada, orienta com carinho a ativar a chave gratuita do Gemini
+  // 2. Se enviou imagem ou PDF em modo offline/local, o fluxo automático já processa via OCR/PDF antes de chegar aqui;
+  // caso não tenha conseguido extrair valores, orienta de forma amigável sem exigir chave.
   const hasMedia = (attachments || []).some((a) => a.kind === 'image' || a.kind === 'pdf');
   if (hasMedia) {
     return {
       reply:
-        'Para ler **prints, fotos de cupons e extratos em PDF**, ative sua chave gratuita do **Google Gemini** clicando em **"⚙️ Configurar Chave IA"** no topo desta janela (leva 30 segundos no Google AI Studio!). Enquanto isso, arquivos `.csv`/`.ofx` e comandos em texto já funcionam mesmo sem chave.',
+        'Li o documento anexado, mas não encontrei linhas claras com data e valor. Você pode me dizer o valor e o nome da compra em texto aqui no chat (ex: *"Mercado Atacadão 180,50 no Nubank"*) que eu já monto o rascunho!',
       mode: 'keep',
       items: [],
-      usedFallback: true,
-      needsApiKey: true
+      usedFallback: true
     };
   }
 
@@ -1010,7 +1010,7 @@ export function runLocalSmartFallback({
       );
 
       return {
-        reply: `Preparei o rascunho de **${draft[0]?.title}** (${count > 1 ? `${count}x` : 'à vista'}). Você pode continuar falando comigo para ajustar ou clicar em confirmar! *(Dica: configure sua chave gratuita do Gemini no botão ⚙️ para também ler prints e PDFs)*`,
+        reply: `Preparei o rascunho de **${draft[0]?.title}** (${count > 1 ? `${count}x` : 'à vista'}). Você pode continuar falando comigo para ajustar ou clicar em confirmar!`,
         mode: currentDrafts.length > 0 ? 'append' : 'replace',
         items: draft,
         usedFallback: true
@@ -1020,7 +1020,7 @@ export function runLocalSmartFallback({
 
   return {
     reply:
-      'Olá! Você pode digitar um gasto (ex: *"Mercado Atacadão 280,90 no Nubank"*) ou configurar sua **chave gratuita do Google Gemini** no botão **⚙️ Configurar IA** acima para enviar **prints, fotos de notas fiscais e faturas em PDF**!',
+      'Olá! Você pode digitar um gasto (ex: *"Mercado Atacadão 280,90 no Nubank em 3x"*), enviar um **PDF/CSV/OFX** ou colar um **print (Ctrl+V)** que eu organizo tudo no rascunho ao lado.',
     mode: 'keep',
     items: [],
     usedFallback: true
@@ -1207,6 +1207,163 @@ async function callOpenAiMultimodal({
   return extractJsonFromAiResponse(rawText);
 }
 
+async function callKeylessAutoAi({
+  state,
+  systemPrompt,
+  chatHistory = [],
+  currentDrafts = [],
+  userMessage = '',
+  attachments = []
+}) {
+  // 1. Extrai texto localmente de PDFs e Prints/Fotos (OCR) sem precisar de chave externa
+  const enrichedTextAttachments = [];
+  const hasMedia = (attachments || []).some((a) => a.kind === 'pdf' || a.kind === 'image');
+
+  if (hasMedia) {
+    try {
+      const {
+        extractTextFromPdfBase64,
+        extractTextFromImageBase64,
+        extractTransactionsFromOcrOrPdfText
+      } = await import('./localMediaReader');
+
+      let combinedExtractedItems = [];
+      for (const att of attachments) {
+        let extractedTxt = '';
+        if (att.kind === 'pdf' && att.base64Data) {
+          extractedTxt = await extractTextFromPdfBase64(att.base64Data);
+        } else if (att.kind === 'image' && att.base64Data) {
+          extractedTxt = await extractTextFromImageBase64(att.base64Data, att.mimeType);
+        }
+        if (extractedTxt) {
+          enrichedTextAttachments.push({
+            ...att,
+            kind: 'text',
+            textContent: extractedTxt
+          });
+          const localItems = extractTransactionsFromOcrOrPdfText(extractedTxt, att.name, state);
+          if (localItems.length > 0) {
+            combinedExtractedItems = combinedExtractedItems.concat(localItems);
+          }
+        }
+      }
+
+      // Se já extraiu lançamentos direto do PDF/OCR e não há instrução complexa adicional, já prepara resposta rápida ou envia texto p/ IA gratuita
+      if (combinedExtractedItems.length > 0 && (!userMessage || userMessage.includes('Extrair todas'))) {
+        const normalized = normalizeAiDraftItems(combinedExtractedItems, state);
+        return {
+          reply: `Li o documento localmente e encontrei **${normalized.length} lançamento(s)**! Confira ao lado ou me peça ajustes aqui no chat (ex: *"muda tudo pro Nubank"*).`,
+          mode: currentDrafts.length > 0 ? 'append' : 'replace',
+          items: normalized,
+          usedFallback: false
+        };
+      }
+    } catch (err) {
+      console.warn('Aviso na leitura local de mídia:', err);
+    }
+  }
+
+  // 2. Se houver CSV/OFX, o parser local já extrai com 100% de precisão
+  const allTextAttachments = [
+    ...(attachments || []).filter((a) => a.kind === 'text' && a.textContent),
+    ...enrichedTextAttachments
+  ];
+  if ((attachments || []).some((a) => a.kind === 'text' && a.textContent)) {
+    return runLocalSmartFallback({
+      userMessage,
+      attachments: allTextAttachments,
+      currentDrafts,
+      state
+    });
+  }
+
+  // 3. Tenta IA Web Gratuita Sem Chave (Pollinations OpenAI-compatible) quando online
+  const isNavigatorOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+  if (isNavigatorOnline && typeof fetch === 'function') {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 14000);
+      const msgs = [{ role: 'system', content: systemPrompt }];
+      chatHistory
+        .slice(-6)
+        .filter((m) => m && m.text)
+        .forEach((m) => {
+          msgs.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.text });
+        });
+
+      const docTextBlock = enrichedTextAttachments
+        .map((a) => `Texto extraído de "${a.name}":\n${a.textContent.slice(0, 18000)}`)
+        .join('\n\n');
+
+      msgs.push({
+        role: 'user',
+        content: [docTextBlock, userMessage.trim() || 'Extraia e organize os lançamentos financeiros em JSON.']
+          .filter(Boolean)
+          .join('\n\n')
+      });
+
+      const resp = await fetch('https://text.pollinations.ai/openai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: 'openai',
+          messages: msgs,
+          jsonMode: true
+        })
+      });
+      clearTimeout(timer);
+
+      if (resp.ok) {
+        const data = await resp.json();
+        const rawText =
+          data?.choices?.[0]?.message?.content ||
+          (typeof data === 'string' ? data : JSON.stringify(data));
+        const parsed = extractJsonFromAiResponse(rawText);
+        const mode = ['replace', 'append', 'keep'].includes(parsed?.mode) ? parsed.mode : 'replace';
+        const normalizedItems =
+          mode === 'keep' ? [] : normalizeAiDraftItems(parsed?.items || [], state);
+        if (parsed?.reply || normalizedItems.length > 0) {
+          return {
+            reply:
+              parsed.reply ||
+              `Identifiquei ${normalizedItems.length} lançamento(s) e atualizei o rascunho ao lado!`,
+            mode,
+            items: normalizedItems,
+            usedFallback: false
+          };
+        }
+      }
+    } catch (_) {
+      // Fallback silencioso para o motor local se a rede/endpoint gratuito oscilar
+    }
+  }
+
+  // 4. Fallback local inteligente (inclui texto extraído de OCR/PDF se houver)
+  if (enrichedTextAttachments.length > 0) {
+    const { extractTransactionsFromOcrOrPdfText } = await import('./localMediaReader');
+    const extracted = enrichedTextAttachments.flatMap((att) =>
+      extractTransactionsFromOcrOrPdfText(att.textContent, att.name, state)
+    );
+    if (extracted.length > 0) {
+      const normalized = normalizeAiDraftItems(extracted, state);
+      return {
+        reply: `Li o documento localmente e extraí **${normalized.length} lançamento(s)**! Você pode ajustar ou confirmar ao lado.`,
+        mode: currentDrafts.length > 0 ? 'append' : 'replace',
+        items: normalized,
+        usedFallback: true
+      };
+    }
+  }
+
+  return runLocalSmartFallback({
+    userMessage,
+    attachments,
+    currentDrafts,
+    state
+  });
+}
+
 export async function sendCopilotTurn({
   state,
   aiConfig,
@@ -1216,16 +1373,31 @@ export async function sendCopilotTurn({
   attachments = []
 }) {
   const cfg = aiConfig || getAiConfig(state);
-  if (!isAiConfigured(cfg)) {
-    return runLocalSmartFallback({
-      userMessage,
-      attachments,
+  const systemPrompt = buildCopilotSystemPrompt(state, currentDrafts);
+
+  // Modo padrão "Automático (Sem Chave)": funciona direto sem exigir API key!
+  if (!cfg || !cfg.provider || cfg.provider === 'auto') {
+    return callKeylessAutoAi({
+      state,
+      systemPrompt,
+      chatHistory,
       currentDrafts,
-      state
+      userMessage,
+      attachments
     });
   }
 
-  const systemPrompt = buildCopilotSystemPrompt(state, currentDrafts);
+  if (!isAiConfigured(cfg)) {
+    return callKeylessAutoAi({
+      state,
+      systemPrompt,
+      chatHistory,
+      currentDrafts,
+      userMessage,
+      attachments
+    });
+  }
+
   const parsed =
     cfg.provider === 'openai'
       ? await callOpenAiMultimodal({

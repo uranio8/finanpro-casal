@@ -3975,7 +3975,7 @@ td.text-center .row-actions {
   display: grid;
   grid-template-columns: 1.05fr 1fr;
   flex: 1;
-  min-height: 460px;
+  min-height: 0;
   max-height: calc(92vh - 76px);
   overflow: hidden;
 }
@@ -3986,6 +3986,7 @@ td.text-center .row-actions {
   border-right: 1px solid var(--border-color);
   background: var(--bg-main);
   overflow: hidden;
+  min-height: 0;
 }
 
 .ai-messages-feed {
@@ -4061,14 +4062,16 @@ td.text-center .row-actions {
 
 .ai-quick-chips {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
-  overflow-x: auto;
-  padding: 6px 14px;
+  padding: 8px 14px;
   background: var(--bg-main);
+  border-top: 1px solid var(--border-color);
 }
 
 .ai-chip-btn {
-  white-space: nowrap;
+  white-space: normal;
+  text-align: left;
   padding: 5px 10px;
   border-radius: 999px;
   border: 1px solid var(--border-color);

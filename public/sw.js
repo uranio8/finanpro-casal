@@ -1,4 +1,4 @@
-const CACHE_NAME = 'finanpro-couple-pwa-v6';
+const CACHE_NAME = 'finanpro-couple-pwa-v7';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
