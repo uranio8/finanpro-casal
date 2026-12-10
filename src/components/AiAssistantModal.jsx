@@ -16,6 +16,28 @@ import {
   buildCommitPayloadFromAiDrafts
 } from '../utils/aiCopilotService';
 
+function renderInlineRichText(line) {
+  const parts = String(line || '').split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={idx}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+      return <em key={idx}>{part.slice(1, -1)}</em>;
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+function renderRichAiText(text) {
+  const lines = String(text || '').split(/\n/);
+  return lines.map((line, i) => (
+    <div key={i} className={i > 0 ? 'ai-bubble-line' : undefined}>
+      {renderInlineRichText(line)}
+    </div>
+  ));
+}
+
 export default function AiAssistantModal({
   state,
   onSaveSharedAiConfig,
@@ -352,17 +374,23 @@ export default function AiAssistantModal({
         onClick={(e) => e.stopPropagation()}
       >
         {/* CABEÇALHO DO ASSISTENTE */}
-        <div className="modal-header flex-between wrap" style={{ gap: '10px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <div className="modal-header ai-modal-header flex-between wrap" style={{ gap: '10px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <span className="ai-header-badge">
               <i className="fa-solid fa-wand-magic-sparkles"></i>
             </span>
             <div>
-              <h3 style={{ margin: 0 }}>Assistente IA FinanPro! (Prints, PDFs &amp; Conversa)</h3>
-              <small style={{ color: 'var(--text-muted)', fontSize: '11.5px' }}>
-                {aiConfig.provider && aiConfig.provider !== 'auto' && configured
-                  ? 'Conectado (Motor Personalizado) · Cole imagens com Ctrl+V ou solte PDFs aqui'
-                  : 'Automático Ativo (Sem Chave) · Envie prints (Ctrl+V), PDFs, CSV/OFX ou texto'}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <h3 style={{ margin: 0 }}>Assistente IA FinanPro!</h3>
+                <span className="ai-live-status-pill">
+                  <span className="ai-live-dot" />
+                  {aiConfig.provider && aiConfig.provider !== 'auto' && configured
+                    ? 'Motor Personalizado'
+                    : 'Automático Ativo'}
+                </span>
+              </div>
+              <small style={{ color: 'var(--text-muted)', fontSize: '11.5px', display: 'block', marginTop: '2px' }}>
+                Prints (Ctrl+V), PDFs bancários, cupons, voz e dúvidas do mês
               </small>
             </div>
           </div>
@@ -370,11 +398,11 @@ export default function AiAssistantModal({
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <button
               type="button"
-              className="btn btn-sm btn-outline"
+              className="btn btn-sm btn-soft"
               title="Opções avançadas de motor IA (opcional — o modo automático já funciona sem chave)"
               onClick={() => setShowConfigPanel((prev) => !prev)}
             >
-              <i className="fa-solid fa-sliders text-emerald"></i>{' '}
+              <i className="fa-solid fa-sliders"></i>{' '}
               <span>Motor IA</span>
             </button>
             <button
@@ -551,7 +579,7 @@ export default function AiAssistantModal({
                         )}
                       </div>
                     )}
-                    <div className="ai-bubble-text">{msg.text}</div>
+                    <div className="ai-bubble-text">{renderRichAiText(msg.text)}</div>
                   </div>
                 </div>
               ))}
@@ -609,8 +637,8 @@ export default function AiAssistantModal({
               </div>
             )}
 
-            {/* BARRA DE DIGITAÇÃO + VOZ + CÂMERA + UPLOAD / PASTE */}
-            <div className="ai-composer-bar" onPaste={handlePaste}>
+            {/* BARRA DE DIGITAÇÃO MODERNA EM CARTÃO ÚNICO ARREDONDADO */}
+            <div className="ai-composer-shell" onPaste={handlePaste}>
               <input
                 ref={fileInputRef}
                 id="ai-attachment-input"
@@ -635,26 +663,6 @@ export default function AiAssistantModal({
                   e.target.value = '';
                 }}
               />
-              <button
-                type="button"
-                className="btn btn-sm btn-outline ai-attach-btn"
-                title="Anexar Print, Foto, Extrato PDF ou CSV/OFX"
-                aria-label="Anexar arquivo ou imagem"
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <i className="fa-solid fa-paperclip"></i>
-                <span className="hide-xs">Print / PDF</span>
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-sm btn-outline ai-camera-btn"
-                title="Tirar foto de cupom fiscal ou comprovante"
-                aria-label="Abrir câmera para foto"
-                onClick={() => cameraInputRef.current?.click()}
-              >
-                <i className="fa-solid fa-camera"></i>
-              </button>
 
               <label htmlFor="ai-chat-textarea" className="sr-only">
                 Mensagem para o Assistente IA
@@ -665,7 +673,7 @@ export default function AiAssistantModal({
                 placeholder={
                   isListening
                     ? '🎙️ Ouvindo... fale seu gasto, corrida ou dúvida...'
-                    : 'Fale, cole print (Ctrl+V), anexe PDF ou pergunte algo...'
+                    : 'Digite sua dúvida, fale no microfone, cole um print (Ctrl+V) ou anexe PDF...'
                 }
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
@@ -677,27 +685,57 @@ export default function AiAssistantModal({
                 }}
               />
 
-              {speechSupported && (
-                <button
-                  type="button"
-                  className={`btn btn-sm ${isListening ? 'btn-danger ai-mic-active' : 'btn-outline'} ai-mic-btn`}
-                  title={isListening ? 'Parar gravação de voz' : 'Falar comando por voz'}
-                  aria-label={isListening ? 'Parar microfone' : 'Falar por voz'}
-                  onClick={handleToggleVoice}
-                >
-                  <i className={`fa-solid ${isListening ? 'fa-stop' : 'fa-microphone'}`}></i>
-                </button>
-              )}
+              <div className="ai-composer-toolbar">
+                <div className="ai-composer-tools-left">
+                  <button
+                    type="button"
+                    className="ai-tool-pill"
+                    title="Anexar Print, Foto, Extrato PDF ou CSV/OFX"
+                    aria-label="Anexar arquivo ou imagem"
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <i className="fa-solid fa-paperclip"></i>
+                    <span>Print / PDF</span>
+                  </button>
 
-              <button
-                type="button"
-                className="btn btn-primary ai-send-btn"
-                disabled={isSending || (!inputText.trim() && pendingAttachments.length === 0)}
-                aria-label="Enviar mensagem para IA"
-                onClick={() => handleSendMessage()}
-              >
-                <i className="fa-solid fa-paper-plane"></i>
-              </button>
+                  <button
+                    type="button"
+                    className="ai-tool-pill"
+                    title="Tirar foto de cupom fiscal ou comprovante"
+                    aria-label="Abrir câmera para foto"
+                    onClick={() => cameraInputRef.current?.click()}
+                  >
+                    <i className="fa-solid fa-camera"></i>
+                    <span className="hide-xs">Foto</span>
+                  </button>
+                </div>
+
+                <div className="ai-composer-tools-right">
+                  {speechSupported && (
+                    <button
+                      type="button"
+                      className={`ai-tool-pill ${isListening ? 'mic-recording' : ''}`}
+                      title={isListening ? 'Parar gravação de voz' : 'Falar comando por voz'}
+                      aria-label={isListening ? 'Parar microfone' : 'Falar por voz'}
+                      onClick={handleToggleVoice}
+                    >
+                      <i className={`fa-solid ${isListening ? 'fa-stop' : 'fa-microphone'}`}></i>
+                      <span>{isListening ? 'Parar' : 'Falar'}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className="btn btn-primary ai-send-pill"
+                    disabled={isSending || (!inputText.trim() && pendingAttachments.length === 0)}
+                    aria-label="Enviar mensagem para IA"
+                    onClick={() => handleSendMessage()}
+                  >
+                    <span>Enviar</span>
+                    <i className="fa-solid fa-paper-plane"></i>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -741,12 +779,31 @@ export default function AiAssistantModal({
 
             <div className="ai-drafts-list">
               {stagedDrafts.length === 0 ? (
-                <div className="ai-drafts-empty">
-                  <i className="fa-solid fa-file-Arrow-up fa-wand-magic-sparkles"></i>
-                  <h4>Nenhum rascunho pendente</h4>
+                <div
+                  className="ai-drafts-empty-art"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => fileInputRef.current?.click()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') fileInputRef.current?.click();
+                  }}
+                >
+                  <div className="ai-empty-art-circle">
+                    <i className="fa-solid fa-wand-magic-sparkles"></i>
+                    <span className="ai-empty-art-mini">
+                      <i className="fa-solid fa-receipt"></i>
+                    </span>
+                  </div>
+                  <h4>Pronto para organizar seus lançamentos</h4>
                   <p>
-                    Envie um print de comprovante, foto de nota fiscal, fatura em PDF ou descreva seus gastos no chat para eles aparecerem aqui prontos para revisão!
+                    Toque aqui para enviar uma fatura ou print, cole com <strong>Ctrl+V</strong> ou
+                    converse no chat ao lado. Tudo aparece aqui para revisão antes de salvar!
                   </p>
+                  <div className="ai-empty-art-pills">
+                    <span>🖼️ Print (Ctrl+V)</span>
+                    <span>📄 PDF / CSV</span>
+                    <span>🎙️ Voz ou Texto</span>
+                  </div>
                 </div>
               ) : (
                 stagedDrafts.map((item) => {
