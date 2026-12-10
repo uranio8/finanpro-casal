@@ -85,6 +85,8 @@ export default function ExtraIncomeView({
   onAddExtraIncome,
   onUpdateExtraIncome,
   onToggleExtraIncomeStatus,
+  onBatchMarkExtraIncomesReceived,
+  onUpdateCoupleSettings,
   onDeleteExtraIncome,
   onUpdateWeeklyExtraFuel,
   onSplitWeeklyExtraFuel,
@@ -101,6 +103,11 @@ export default function ExtraIncomeView({
   const [selectedWeek, setSelectedWeek] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'received' | 'pending'
   const [search, setSearch] = useState('');
+  const [editingExtraTarget, setEditingExtraTarget] = useState(false);
+  const [extraTargetDraft, setExtraTargetDraft] = useState(
+    () => Number(state?.couple?.monthlyExtraIncomeTarget || 0) || ''
+  );
+  const [copiedStudentId, setCopiedStudentId] = useState(null);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -144,6 +151,7 @@ export default function ExtraIncomeView({
       fuelCost: '', // Usado p/ Abastecimento (Uber), Custo Compra Frutas (fruits) ou Gasolina Aula (class)
       owner: 'partner1',
       status: 'received',
+      expectedReleaseDate: '',
       applyTitheAndOffering: true,
       notes: ''
     };
@@ -1357,6 +1365,39 @@ export default function ExtraIncomeView({
           </div>
         </div>
 
+        {/* TERMÔMETRO DE RECUPERAÇÃO (PONTO DE EQUILÍBRIO DO TANQUE / LOTE) */}
+        {split.totalDirectCost > 0 && (() => {
+          const recPct = Math.min(
+            100,
+            Math.round((split.rawGross / split.totalDirectCost) * 100)
+          );
+          const isPaidOff = split.rawGross >= split.totalDirectCost;
+          const missingAmt = Math.max(
+            0,
+            Number((split.totalDirectCost - split.rawGross).toFixed(2))
+          );
+          return (
+            <div className="breakeven-meter-box">
+              <div className="flex-between wrap" style={{ gap: '6px', marginBottom: '5px', fontSize: '11.5px' }}>
+                <span className={isPaidOff ? 'text-emerald' : 'text-amber'} style={{ fontWeight: 700 }}>
+                  {isPaidOff
+                    ? `✅ ${isFruits ? 'Compra do lote 100% paga!' : 'Tanque 100% pago!'} Tudo agora é lucro livre`
+                    : `🎯 ${recPct}% recuperado · Faltam ${formatCurrency(missingAmt)} para pagar o custo`}
+                </span>
+                <strong style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                  {formatCurrency(split.rawGross)} / {formatCurrency(split.totalDirectCost)}
+                </strong>
+              </div>
+              <div className="progress-bar-track sm">
+                <div
+                  className={`progress-bar-fill ${isPaidOff ? '' : 'warning'}`}
+                  style={{ width: `${recPct}%` }}
+                />
+              </div>
+            </div>
+          );
+        })()}
+
         {/* TABELA DETALHADA POR FRUTA DENTRO DO LOTE DA CEASA (RECOLHÍVEL E COM ROLAGEM PRÓPRIA P/ 10+ FRUTAS) */}
         {isFruits && Array.isArray(split.fruitBreakdown) && split.fruitBreakdown.length > 0 && (() => {
           const isFruitListOpen =
@@ -1888,6 +1929,97 @@ export default function ExtraIncomeView({
             </div>
           </div>
 
+          {/* META MENSAL DE RENDA EXTRA DO CASAL */}
+          {(() => {
+            const extraTarget = Number(couple?.monthlyExtraIncomeTarget || 0);
+            const targetPct =
+              extraTarget > 0
+                ? Math.min(100, Math.round((metrics.totalLucroLivre / extraTarget) * 100))
+                : 0;
+            const remainingToTarget = Math.max(
+              0,
+              Number((extraTarget - metrics.totalLucroLivre).toFixed(2))
+            );
+            return (
+              <div className="card extra-goal-banner" style={{ marginBottom: '16px' }}>
+                <div className="flex-between wrap" style={{ gap: '10px', marginBottom: extraTarget > 0 ? '10px' : 0 }}>
+                  <div>
+                    <h4 style={{ margin: 0, fontSize: '14.5px' }}>
+                      🎯 Meta de Renda Extra — {getMonthLabel(selectedMonth)}
+                    </h4>
+                    <small style={{ color: 'var(--text-muted)' }}>
+                      {extraTarget > 0
+                        ? metrics.totalLucroLivre >= extraTarget
+                          ? `Parabéns! Meta de ${formatCurrency(extraTarget)} batida com folga! 🎉`
+                          : `Faltam ${formatCurrency(remainingToTarget)} para atingir a meta de ${formatCurrency(extraTarget)}`
+                        : 'Defina uma meta mensal para acompanhar o ritmo das rendas extras do casal'}
+                    </small>
+                  </div>
+
+                  {editingExtraTarget ? (
+                    <form
+                      style={{ display: 'flex', gap: '6px', alignItems: 'center' }}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (onUpdateCoupleSettings) {
+                          onUpdateCoupleSettings({
+                            monthlyExtraIncomeTarget: Math.max(0, Number(extraTargetDraft) || 0)
+                          });
+                        }
+                        setEditingExtraTarget(false);
+                      }}
+                    >
+                      <CurrencyInput
+                        id="extra-monthly-target-input"
+                        placeholder="Ex: 2500,00"
+                        value={extraTargetDraft}
+                        onChange={(e) => setExtraTargetDraft(e.target.value)}
+                        style={{ width: '130px', padding: '6px 10px' }}
+                      />
+                      <button type="submit" className="btn btn-sm btn-primary">
+                        Salvar
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline"
+                        onClick={() => setEditingExtraTarget(false)}
+                      >
+                        Cancelar
+                      </button>
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-soft"
+                      onClick={() => {
+                        setExtraTargetDraft(extraTarget || '');
+                        setEditingExtraTarget(true);
+                      }}
+                    >
+                      <i className="fa-solid fa-bullseye"></i>{' '}
+                      {extraTarget > 0 ? `Meta: ${formatCurrency(extraTarget)} ✏️` : 'Definir Meta Mensal'}
+                    </button>
+                  )}
+                </div>
+
+                {extraTarget > 0 && (
+                  <>
+                    <div className="progress-bar-track lg">
+                      <div
+                        className="progress-bar-fill"
+                        style={{ width: `${targetPct}%` }}
+                      />
+                    </div>
+                    <div className="flex-between" style={{ marginTop: '6px', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                      <span>Produzido: <strong>{formatCurrency(metrics.totalLucroLivre)}</strong></span>
+                      <strong className="text-emerald">{targetPct}% concluído</strong>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })()}
+
           {/* ATALHOS VISUAIS DAS 4 FONTES DE RENDA */}
           <div
             style={{
@@ -1979,7 +2111,7 @@ export default function ExtraIncomeView({
               )}
             </div>
 
-            <div className="weeks-grid">
+              <div className="weeks-grid">
               {weeklySummary.map((w) => {
                 const isSelected = selectedWeek === w.weekLabel;
                 const totalCostsShown = Number(
@@ -2014,6 +2146,123 @@ export default function ExtraIncomeView({
               })}
             </div>
           </div>
+
+          {/* COMPARATIVO DE RENTABILIDADE ENTRE FONTES */}
+          {(() => {
+            const totalExtraLucro = Math.max(1, metrics.totalLucroLivre);
+            const sources = [
+              {
+                id: 'uber',
+                title: '🚗 Uber & Tanques',
+                profit: uberSummary.lucroLivre,
+                efficiency:
+                  uberSummary.totalHours > 0
+                    ? `${formatCurrency(uberSummary.netPerHour)}/h`
+                    : uberSummary.gross > 0
+                    ? `${100 - uberSummary.fuelPct}% margem líq.`
+                    : 'Sem giros',
+                detail:
+                  uberSummary.gross > 0
+                    ? `Custo ${uberSummary.fuelPct}% · ${uberSummary.daysDriven} dia(s)`
+                    : 'Sem registros no mês'
+              },
+              {
+                id: 'fruits',
+                title: '🍓 Venda de Frutas',
+                profit: fruitsSummary.lucroLivre,
+                efficiency:
+                  fruitsSummary.totalCost > 0
+                    ? `+${fruitsSummary.roiPct}% ROI`
+                    : 'Sem lotes',
+                detail:
+                  fruitsSummary.count > 0
+                    ? `Margem ${fruitsSummary.marginPct}% · ${fruitsSummary.count} lote(s)`
+                    : 'Sem registros no mês'
+              },
+              {
+                id: 'classes',
+                title: '🎓 Aulas Particulares',
+                profit: classesSummary.lucroLivre,
+                efficiency:
+                  classesSummary.totalHours > 0
+                    ? `${formatCurrency(classesSummary.lucroLivre / classesSummary.totalHours)}/h`
+                    : 'Sem aulas',
+                detail:
+                  classesSummary.totalHours > 0
+                    ? `${classesSummary.totalHours}h ministradas`
+                    : 'Sem registros no mês'
+              },
+              {
+                id: 'commissions',
+                title: '📱 TikTok & Lojas',
+                profit: commissionsSummary.lucroLivre,
+                efficiency:
+                  commissionsSummary.lucroLivre > 0 ? '100% digital' : 'Sem vendas',
+                detail:
+                  commissionsSummary.count > 0
+                    ? `Sacado ${formatCurrency(commissionsSummary.received)}`
+                    : 'Sem registros no mês'
+              }
+            ];
+            const champion = [...sources].sort((a, b) => b.profit - a.profit)[0];
+
+            return (
+              <div className="card">
+                <div className="card-header flex-between wrap">
+                  <div>
+                    <h3>
+                      <i className="fa-solid fa-trophy text-emerald"></i> Comparativo de Rentabilidade —{' '}
+                      {getMonthLabel(selectedMonth)}
+                    </h3>
+                    <p className="card-subtitle">
+                      Veja qual fonte está gerando mais retorno real e onde vale mais a pena focar tempo
+                    </p>
+                  </div>
+                  {champion && champion.profit > 0 && (
+                    <span className="badge-pill badge-emerald">
+                      🏆 Líder do mês: {champion.title}
+                    </span>
+                  )}
+                </div>
+
+                <div className="rentability-grid">
+                  {sources.map((src) => {
+                    const sharePct =
+                      metrics.totalLucroLivre > 0
+                        ? Math.round((src.profit / totalExtraLucro) * 100)
+                        : 0;
+                    const isLeader = champion && champion.id === src.id && src.profit > 0;
+                    return (
+                      <div
+                        key={src.id}
+                        className={`rentability-card ${isLeader ? 'leader' : ''}`}
+                        onClick={() => setActiveSubTab(src.id)}
+                      >
+                        <div className="flex-between" style={{ marginBottom: '6px' }}>
+                          <strong style={{ fontSize: '13px' }}>{src.title}</strong>
+                          <span className="badge-pill badge-emerald" style={{ fontSize: '10.5px' }}>
+                            {src.efficiency}
+                          </span>
+                        </div>
+                        <div className="text-emerald" style={{ fontSize: '18px', fontWeight: 800 }}>
+                          {formatCurrency(src.profit)}
+                        </div>
+                        <small style={{ color: 'var(--text-muted)', display: 'block', margin: '3px 0 8px' }}>
+                          {src.detail}
+                        </small>
+                        <div className="progress-bar-track sm">
+                          <div className="progress-bar-fill" style={{ width: `${sharePct}%` }} />
+                        </div>
+                        <small style={{ color: 'var(--text-muted)', fontSize: '10.5px', display: 'block', marginTop: '4px' }}>
+                          {sharePct}% da renda extra do mês
+                        </small>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
         </>
       )}
 
@@ -2199,7 +2448,7 @@ export default function ExtraIncomeView({
               <div>
                 <h3 style={{ margin: 0 }}>📱 Comissões TikTok Shop &amp; Afiliados</h3>
                 <p className="card-subtitle" style={{ margin: '4px 0 0' }}>
-                  Registre suas comissões e alterne com 1 clique na tabela quando o saque cair na conta!
+                  Registre suas comissões, acompanhe a previsão de liberação e saque por loja em 1 clique!
                 </p>
               </div>
               <button
@@ -2210,6 +2459,48 @@ export default function ExtraIncomeView({
                 <i className="fa-solid fa-plus"></i> + Lançar Comissão TikTok / Loja
               </button>
             </div>
+
+            {/* SAQUE EM LOTE AGRUPADO POR LOJA (QUANDO HÁ COMISSÕES PENDENTES) */}
+            {(() => {
+              const pendingComms = monthCommissions.filter((c) => c.status !== 'received');
+              if (pendingComms.length === 0) return null;
+              const byStore = new Map();
+              pendingComms.forEach((c) => {
+                const store = c.storePlatform || c.studentOrClient || '🎵 TikTok Shop';
+                if (!byStore.has(store)) byStore.set(store, { store, ids: [], total: 0, nextRelease: '' });
+                const g = byStore.get(store);
+                g.ids.push(c.id);
+                g.total = Number((g.total + computeUberItemBreakdown(c).lucroLivre).toFixed(2));
+                if (c.expectedReleaseDate && (!g.nextRelease || c.expectedReleaseDate < g.nextRelease)) {
+                  g.nextRelease = c.expectedReleaseDate;
+                }
+              });
+              return (
+                <div className="store-payout-strip">
+                  {Array.from(byStore.values()).map((grp) => (
+                    <div key={grp.store} className="store-payout-card">
+                      <div>
+                        <strong style={{ fontSize: '13px' }}>{grp.store}</strong>
+                        <small style={{ display: 'block', color: 'var(--text-muted)', fontSize: '11.5px' }}>
+                          {grp.ids.length} pendente(s) · Total:{' '}
+                          <strong className="text-amber">{formatCurrency(grp.total)}</strong>
+                          {grp.nextRelease ? ` · Prev. ${formatDateBR(grp.nextRelease).slice(0, 5)}` : ''}
+                        </small>
+                      </div>
+                      {onBatchMarkExtraIncomesReceived && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={() => onBatchMarkExtraIncomesReceived(grp.ids, grp.store)}
+                        >
+                          <i className="fa-solid fa-money-bill-transfer"></i> Sacar Todas
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
           </div>
         </>
       )}
@@ -2281,6 +2572,105 @@ export default function ExtraIncomeView({
               </div>
             </div>
           </div>
+
+          {/* ALUNOS FREQUENTES — LANÇAMENTO EM 1 CLIQUE + COBRANÇA WHATSAPP */}
+          {savedStudents.length > 0 && (
+            <div className="card" style={{ marginBottom: '18px' }}>
+              <div className="card-header">
+                <h3>
+                  <i className="fa-solid fa-bolt text-emerald"></i> Alunos Frequentes — 1 Clique &amp; Cobrança
+                </h3>
+                <p className="card-subtitle">
+                  Toque em <strong>+ 1 Aula Hoje</strong> para registrar na hora ou copie a cobrança pronta para o WhatsApp
+                </p>
+              </div>
+              <div className="quick-students-grid">
+                {savedStudents.map((stu) => {
+                  const pendingStuClasses = monthClasses.filter(
+                    (c) =>
+                      c.status !== 'received' &&
+                      (c.studentOrClient || '').toLowerCase() === (stu.name || '').toLowerCase()
+                  );
+                  const pendingTotal = pendingStuClasses.reduce(
+                    (a, c) => a + computeUberItemBreakdown(c).lucroLivre,
+                    0
+                  );
+                  const pendingHours = pendingStuClasses.reduce(
+                    (a, c) => a + Number(c.hoursOrQty || 1),
+                    0
+                  );
+                  return (
+                    <div key={stu.id} className="quick-student-card">
+                      <div>
+                        <strong style={{ fontSize: '13.5px' }}>🎓 {stu.name}</strong>
+                        <small style={{ display: 'block', color: 'var(--text-muted)', fontSize: '11.5px' }}>
+                          {formatCurrency(stu.unitPrice || 90)}/h
+                          {pendingTotal > 0
+                            ? ` · Pendente: ${formatCurrency(pendingTotal)} (${pendingHours}h)`
+                            : ' · Em dia'}
+                        </small>
+                      </div>
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px' }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={() => {
+                            const todayIso = getSmartDefaultDate();
+                            onAddExtraIncome({
+                              type: 'class',
+                              title: stu.defaultTitle || `Aula Particular — ${stu.name}`,
+                              studentOrClient: stu.name,
+                              date: todayIso,
+                              weekOfMonth: getAutoWeekOfMonth(todayIso),
+                              hoursOrQty: 1,
+                              unitPrice: Number(stu.unitPrice || 90),
+                              amount: Number(stu.unitPrice || 90),
+                              grossAmount: Number(stu.unitPrice || 90),
+                              owner: ownerFilter === 'partner2' ? 'partner2' : 'partner1',
+                              status: 'pending',
+                              applyTitheAndOffering: true,
+                              notes: 'Lançado em 1 clique'
+                            });
+                          }}
+                        >
+                          + 1 Aula Hoje
+                        </button>
+                        {pendingTotal > 0 && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-emerald-whatsapp"
+                            onClick={async () => {
+                              const lines = pendingStuClasses
+                                .map(
+                                  (c) =>
+                                    `• ${formatDateBR(c.date).slice(0, 5)} (${c.hoursOrQty || 1}h): ${formatCurrency(
+                                      computeUberItemBreakdown(c).lucroLivre
+                                    )}`
+                                )
+                                .join('\n');
+                              const msg = `Olá, ${stu.name}! 😊 Segue o resumo das nossas aulas pendentes:\n${lines}\n\n*Total: ${formatCurrency(
+                                pendingTotal
+                              )}*`;
+                              try {
+                                await navigator.clipboard.writeText(msg);
+                                setCopiedStudentId(stu.id);
+                                setTimeout(() => setCopiedStudentId(null), 2400);
+                              } catch {
+                                // ignore clipboard error
+                              }
+                            }}
+                          >
+                            <i className="fa-brands fa-whatsapp"></i>{' '}
+                            {copiedStudentId === stu.id ? 'Copiado!' : 'Cobrar'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* GASOLINA AVULSA DE DESLOCAMENTO DAS AULAS POR SEMANA */}
           <div className="card" style={{ marginBottom: '18px' }}>
@@ -2645,7 +3035,11 @@ export default function ExtraIncomeView({
                               }`
                             : isClass
                             ? `${item.hoursOrQty}h × ${formatCurrency(item.unitPrice)}`
-                            : item.notes || 'Comissão / Loja Virtual'}
+                            : `${item.notes || 'Comissão / Loja Virtual'}${
+                                item.expectedReleaseDate
+                                  ? ` · Prev. saque ${formatDateBR(item.expectedReleaseDate).slice(0, 5)}`
+                                  : ''
+                              }`}
                         </small>
                         {hasExpandableLogs && (
                           <button
@@ -3223,6 +3617,18 @@ export default function ExtraIncomeView({
                         }}
                       />
                     </div>
+                  </div>
+
+                  <div className="form-group">
+                    <label htmlFor="ext-comm-release">Previsão de Liberação / Saque (Opcional)</label>
+                    <input
+                      id="ext-comm-release"
+                      type="date"
+                      value={form.expectedReleaseDate || ''}
+                      onChange={(e) =>
+                        setForm({ ...form, expectedReleaseDate: e.target.value })
+                      }
+                    />
                   </div>
 
                   <div className="installment-plan-box">

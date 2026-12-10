@@ -1202,6 +1202,39 @@ export default function App() {
     showToast('Status, primícias (Dízimo/Oferta) e Saldo Livre atualizados! ✨');
   };
 
+  const handleBatchMarkExtraIncomesReceived = (itemIds = [], label = 'Comissões') => {
+    if (!Array.isArray(itemIds) || itemIds.length === 0) return;
+    const idSet = new Set(itemIds);
+    const nowIso = new Date().toISOString();
+    setState((prev) => {
+      const affectedYms = new Set();
+      const nextExtraIncomes = (prev.extraIncomes || []).map((i) => {
+        if (!idSet.has(i.id)) return i;
+        if (i.date) affectedYms.add(i.date.slice(0, 7));
+        const isBatch = i.type === 'uber' || i.type === 'fruits';
+        return {
+          ...i,
+          status: 'received',
+          ...(isBatch ? { tankClosed: true } : {}),
+          updatedAt: nowIso
+        };
+      });
+      let nextState = {
+        ...prev,
+        extraIncomes: nextExtraIncomes
+      };
+      if (affectedYms.size === 0) affectedYms.add(prev.selectedMonth);
+      affectedYms.forEach((ym) => {
+        nextState = {
+          ...nextState,
+          transactions: syncMonthIncomeAndTitheTransactions(nextState, ym)
+        };
+      });
+      return nextState;
+    });
+    showToast(`${itemIds.length} item(ns) de ${label} marcados como Sacados e enviados ao Saldo Livre! 💰✨`);
+  };
+
   const handleDeleteExtraIncome = (itemId) => {
     const target = (state.extraIncomes || []).find((i) => i.id === itemId);
     const snap = createRestorePoint(
@@ -3302,6 +3335,8 @@ export default function App() {
               onAddExtraIncome={handleAddExtraIncome}
               onUpdateExtraIncome={handleUpdateExtraIncome}
               onToggleExtraIncomeStatus={handleToggleExtraIncomeStatus}
+              onBatchMarkExtraIncomesReceived={handleBatchMarkExtraIncomesReceived}
+              onUpdateCoupleSettings={handleUpdateCoupleSettings}
               onDeleteExtraIncome={handleDeleteExtraIncome}
               onUpdateWeeklyExtraFuel={handleUpdateWeeklyExtraFuel}
               onSplitWeeklyExtraFuel={handleSplitWeeklyExtraFuel}
