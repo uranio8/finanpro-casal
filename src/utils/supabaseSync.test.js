@@ -73,5 +73,41 @@ describe('mergeCloudAndLocalState', () => {
     // Configuração mais recente da Beatriz vence
     expect(mergedOnWesley.couple.splitMode).toBe('equal');
   });
+
+  it('preserves local clear when localClearedTs is newer than remoteClearedTs', () => {
+    const localState = {
+      selectedMonth: '2026-12',
+      ownerFilter: 'all',
+      clearedAt: '2026-12-11T10:00:00Z',
+      transactions: []
+    };
+    const remoteState = {
+      selectedMonth: '2026-11',
+      clearedAt: '2026-12-01T08:00:00Z',
+      transactions: [{ id: 'tx-old', title: 'Antigo', amount: 100, updatedAt: '2026-12-10T10:00:00Z' }]
+    };
+
+    const merged = mergeCloudAndLocalState(localState, remoteState);
+    expect(merged.transactions).toHaveLength(0);
+    expect(merged.selectedMonth).toBe('2026-12');
+  });
+
+  it('lets freshly stamped imported items win over older remote items', () => {
+    const localState = {
+      transactions: [
+        { id: 'tx-1', title: 'Importado Celular', amount: 250, updatedAt: '2026-12-11T10:15:00Z' }
+      ]
+    };
+    const remoteState = {
+      transactions: [
+        { id: 'tx-1', title: 'Versão Antiga Nuvem', amount: 120, updatedAt: '2026-12-10T09:00:00Z' }
+      ]
+    };
+
+    const merged = mergeCloudAndLocalState(localState, remoteState);
+    expect(merged.transactions).toHaveLength(1);
+    expect(merged.transactions[0].title).toBe('Importado Celular');
+    expect(merged.transactions[0].amount).toBe(250);
+  });
 });
 

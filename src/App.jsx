@@ -2881,17 +2881,38 @@ export default function App() {
         return cid;
       };
 
-      const sanitizedCards = Array.isArray(parsedState.cards)
-        ? parsedState.cards
-        : INITIAL_STATE.cards;
+      const importIso = new Date().toISOString();
+      const stampArrayUpdatedAt = (arr, fallback) =>
+        (Array.isArray(arr) ? arr : fallback).map((item) =>
+          item && typeof item === 'object' ? { ...item, updatedAt: importIso } : item
+        );
+      const stampMapUpdatedAt = (obj) => {
+        if (!obj || typeof obj !== 'object') return {};
+        return Object.fromEntries(
+          Object.entries(obj).map(([k, v]) => [
+            k,
+            v && typeof v === 'object' ? { ...v, updatedAt: importIso } : v
+          ])
+        );
+      };
+
+      const sanitizedCards = stampArrayUpdatedAt(parsedState.cards, INITIAL_STATE.cards);
 
       const sanitizedTransactions = Array.isArray(parsedState.transactions)
-        ? parsedState.transactions.map((t) => ({ ...t, cardId: mapCardId(t.cardId) }))
-        : INITIAL_STATE.transactions;
+        ? parsedState.transactions.map((t) => ({
+            ...t,
+            cardId: mapCardId(t.cardId),
+            updatedAt: importIso
+          }))
+        : stampArrayUpdatedAt(INITIAL_STATE.transactions, []);
 
       const sanitizedCommitments = Array.isArray(parsedState.commitments)
-        ? parsedState.commitments.map((c) => ({ ...c, cardId: mapCardId(c.cardId) }))
-        : INITIAL_STATE.commitments;
+        ? parsedState.commitments.map((c) => ({
+            ...c,
+            cardId: mapCardId(c.cardId),
+            updatedAt: importIso
+          }))
+        : stampArrayUpdatedAt(INITIAL_STATE.commitments, []);
 
       const importedBase = sanitizeAndRepairCommitmentsState({
         ...INITIAL_STATE,
@@ -2900,9 +2921,17 @@ export default function App() {
         cards: sanitizedCards,
         transactions: sanitizedTransactions,
         commitments: sanitizedCommitments,
+        extraIncomes: stampArrayUpdatedAt(parsedState.extraIncomes, INITIAL_STATE.extraIncomes || []),
+        goals: stampArrayUpdatedAt(parsedState.goals, INITIAL_STATE.goals || []),
+        checklist: stampArrayUpdatedAt(parsedState.checklist, INITIAL_STATE.checklist || []),
+        savedStudents: stampArrayUpdatedAt(parsedState.savedStudents, INITIAL_STATE.savedStudents || []),
+        categories: stampArrayUpdatedAt(parsedState.categories, INITIAL_STATE.categories || []),
+        monthlyIncomes: stampMapUpdatedAt(parsedState.monthlyIncomes),
+        monthlySettlements: stampMapUpdatedAt(parsedState.monthlySettlements),
         couple: {
           ...INITIAL_STATE.couple,
-          ...(parsedState.couple || {})
+          ...(parsedState.couple || {}),
+          updatedAt: importIso
         }
       });
 

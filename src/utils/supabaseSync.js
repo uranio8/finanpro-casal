@@ -73,7 +73,7 @@ export function isSupabaseConfigured(cfg = getSupabaseConfig()) {
   );
 }
 
-export async function pushStateToSupabase(state, customCfg) {
+export async function pushStateToSupabase(state, customCfg, options = {}) {
   const cfg = customCfg || getSupabaseConfig();
   if (!isSupabaseConfigured(cfg)) {
     return { ok: false, reason: 'not_configured' };
@@ -81,21 +81,24 @@ export async function pushStateToSupabase(state, customCfg) {
 
   const endpoint = `${cfg.url.replace(/\/+$/, '')}/rest/v1/couple_sync`;
   const nowIso = new Date().toISOString();
+  const bodyStr = JSON.stringify({
+    couple_code: cfg.coupleCode,
+    payload: state,
+    updated_at: nowIso
+  });
+  const canKeepalive = Boolean(options?.keepalive) && bodyStr.length < 60000;
 
   try {
     const res = await fetch(endpoint, {
       method: 'POST',
+      keepalive: canKeepalive,
       headers: {
         apikey: cfg.anonKey,
         Authorization: `Bearer ${cfg.anonKey}`,
         'Content-Type': 'application/json',
         Prefer: 'resolution=merge-duplicates,return=minimal'
       },
-      body: JSON.stringify({
-        couple_code: cfg.coupleCode,
-        payload: state,
-        updated_at: nowIso
-      })
+      body: bodyStr
     });
 
     if (!res.ok) {
@@ -263,6 +266,15 @@ export function mergeCloudAndLocalState(localState, remoteState) {
   if (remoteClearedTs > localClearedTs) {
     return {
       ...remoteState,
+      selectedMonth: localState.selectedMonth || remoteState.selectedMonth,
+      ownerFilter: localState.ownerFilter || remoteState.ownerFilter || 'all'
+    };
+  }
+
+  // Se o local foi zerado mais recentemente que o remoto, preserva a limpeza local até o push concluir
+  if (localClearedTs > remoteClearedTs) {
+    return {
+      ...localState,
       selectedMonth: localState.selectedMonth || remoteState.selectedMonth,
       ownerFilter: localState.ownerFilter || remoteState.ownerFilter || 'all'
     };

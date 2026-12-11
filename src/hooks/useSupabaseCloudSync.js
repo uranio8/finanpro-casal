@@ -29,7 +29,20 @@ export function useSupabaseCloudSync({
   const hasMountedRef = useRef(false);
   const lastSyncedAtRef = useRef(supabaseConfig?.lastSyncAt || null);
   const isPushPendingRef = useRef(false);
+  const isPushingNowRef = useRef(false);
+  const hasDirtyPushRef = useRef(false);
   const hasPendingOfflineChangesRef = useRef(false);
+  const latestStateRef = useRef(state);
+  const latestConfigRef = useRef(supabaseConfig);
+
+  latestStateRef.current = state;
+  latestConfigRef.current = supabaseConfig;
+
+  const cfgUrl = supabaseConfig?.url || '';
+  const cfgAnonKey = supabaseConfig?.anonKey || '';
+  const cfgCoupleCode = supabaseConfig?.coupleCode || '';
+  const cfgAutoSync = supabaseConfig?.autoSync !== false;
+  const isAutoSyncEnabled = isSupabaseConfigured(supabaseConfig) && cfgAutoSync;
 
   const applyRemoteCloudMerge = useCallback(
     (remotePayload) => {
@@ -96,6 +109,58 @@ export function useSupabaseCloudSync({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const flushPushToCloud = useCallback(
+    async ({ keepalive = false } = {}) => {
+      const cfg = latestConfigRef.current;
+      if (!isSupabaseConfigured(cfg) || cfg.autoSync === false) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        hasPendingOfflineChangesRef.current = true;
+        return;
+      }
+      if (isPushingNowRef.current) return;
+
+      isPushingNowRef.current = true;
+      isPushPendingRef.current = true;
+      setCloudSyncStatus('syncing');
+
+      try {
+        let stateToPush = latestStateRef.current;
+        if (!keepalive) {
+          const meta = await checkRemoteUpdatedAt(cfg);
+          const remoteMs = meta.ok && meta.updatedAt ? new Date(meta.updatedAt).getTime() : 0;
+          const localMs = lastSyncedAtRef.current ? new Date(lastSyncedAtRef.current).getTime() : 0;
+
+          if (remoteMs > localMs) {
+            const remoteRes = await pullStateFromSupabase(cfg);
+            if (remoteRes.ok && remoteRes.payload) {
+              stateToPush = mergeCloudAndLocalState(latestStateRef.current, remoteRes.payload);
+              skipNextAutoPushRef.current = true;
+              applyRemoteCloudMerge(remoteRes.payload);
+            }
+          }
+        }
+
+        const res = await pushStateToSupabase(stateToPush, cfg, { keepalive });
+        if (res.ok) {
+          hasDirtyPushRef.current = false;
+          hasPendingOfflineChangesRef.current = false;
+          lastSyncedAtRef.current = res.syncedAt || new Date().toISOString();
+          setCloudSyncStatus('synced');
+          setSupabaseConfig((prev) =>
+            prev.lastSyncAt === res.syncedAt ? prev : { ...prev, lastSyncAt: res.syncedAt }
+          );
+        } else {
+          hasPendingOfflineChangesRef.current = true;
+          setCloudSyncStatus('error');
+        }
+      } finally {
+        isPushingNowRef.current = false;
+        isPushPendingRef.current = false;
+      }
+    },
+    [applyRemoteCloudMerge]
+  );
+
   // Persistência em localStorage, tema no body e auto-push com debounce
   useEffect(() => {
     try {
@@ -117,73 +182,79 @@ export function useSupabaseCloudSync({
       return;
     }
 
-    if (isSupabaseConfigured(supabaseConfig) && supabaseConfig.autoSync) {
+    if (isAutoSyncEnabled) {
+      hasDirtyPushRef.current = true;
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         hasPendingOfflineChangesRef.current = true;
         return;
       }
       setCloudSyncStatus('syncing');
       isPushPendingRef.current = true;
-      const timer = setTimeout(async () => {
-        let stateToPush = state;
-        const meta = await checkRemoteUpdatedAt(supabaseConfig);
-        const remoteMs = meta.ok && meta.updatedAt ? new Date(meta.updatedAt).getTime() : 0;
-        const localMs = lastSyncedAtRef.current ? new Date(lastSyncedAtRef.current).getTime() : 0;
-
-        if (remoteMs > localMs) {
-          const remoteRes = await pullStateFromSupabase(supabaseConfig);
-          if (remoteRes.ok && remoteRes.payload) {
-            stateToPush = mergeCloudAndLocalState(state, remoteRes.payload);
-            skipNextAutoPushRef.current = true;
-            applyRemoteCloudMerge(remoteRes.payload);
-          }
-        }
-
-        const res = await pushStateToSupabase(stateToPush, supabaseConfig);
-        isPushPendingRef.current = false;
-        if (res.ok) {
-          hasPendingOfflineChangesRef.current = false;
-          lastSyncedAtRef.current = res.syncedAt || new Date().toISOString();
-          setCloudSyncStatus('synced');
-          setSupabaseConfig((prev) => ({ ...prev, lastSyncAt: res.syncedAt }));
-        } else {
-          hasPendingOfflineChangesRef.current = true;
-          setCloudSyncStatus('error');
-        }
-      }, 1400);
+      const timer = setTimeout(() => {
+        flushPushToCloud();
+      }, 900);
       return () => {
         isPushPendingRef.current = false;
         clearTimeout(timer);
       };
     }
-  }, [state, storageKey, supabaseConfig, applyRemoteCloudMerge]);
+  }, [state, storageKey, isAutoSyncEnabled, cfgUrl, cfgAnonKey, cfgCoupleCode, flushPushToCloud]);
+
+  // Flush imediato ao minimizar/trocar de app no celular ou fechar a aba
+  useEffect(() => {
+    if (!isAutoSyncEnabled) return;
+
+    const handlePageExitOrHide = () => {
+      if (hasDirtyPushRef.current && typeof navigator !== 'undefined' && navigator.onLine) {
+        flushPushToCloud({ keepalive: true });
+      }
+    };
+
+    const handleVisibilityHide = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        handlePageExitOrHide();
+      }
+    };
+
+    window.addEventListener('pagehide', handlePageExitOrHide);
+    document.addEventListener('visibilitychange', handleVisibilityHide);
+    return () => {
+      window.removeEventListener('pagehide', handlePageExitOrHide);
+      document.removeEventListener('visibilitychange', handleVisibilityHide);
+    };
+  }, [isAutoSyncEnabled, cfgUrl, cfgAnonKey, cfgCoupleCode, flushPushToCloud]);
 
   // Background pull quando a aba fica visível e a cada 8s em repouso
   useEffect(() => {
-    if (!isSupabaseConfigured(supabaseConfig) || !supabaseConfig.autoSync) return;
+    if (!isAutoSyncEnabled) return;
     let checking = false;
 
     const checkAndPullIfNewer = async () => {
-      if (checking || isPushPendingRef.current) return;
+      if (checking || isPushPendingRef.current || hasDirtyPushRef.current) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (isBusyEditing) return;
 
       checking = true;
       try {
-        const meta = await checkRemoteUpdatedAt(supabaseConfig);
+        const cfg = latestConfigRef.current;
+        const meta = await checkRemoteUpdatedAt(cfg);
         if (!meta.ok || meta.empty || !meta.updatedAt) return;
 
         const remoteMs = new Date(meta.updatedAt).getTime();
         const localMs = lastSyncedAtRef.current ? new Date(lastSyncedAtRef.current).getTime() : 0;
         if (remoteMs > localMs) {
           setCloudSyncStatus('syncing');
-          const res = await pullStateFromSupabase(supabaseConfig);
-          if (res.ok && res.payload && !isPushPendingRef.current) {
+          const res = await pullStateFromSupabase(cfg);
+          if (res.ok && res.payload && !isPushPendingRef.current && !hasDirtyPushRef.current) {
             skipNextAutoPushRef.current = true;
             lastSyncedAtRef.current = res.updatedAt || meta.updatedAt;
             applyRemoteCloudMerge(res.payload);
             setCloudSyncStatus('synced');
-            setSupabaseConfig(getSupabaseConfig());
+            setSupabaseConfig((prev) =>
+              prev.lastSyncAt === (res.updatedAt || meta.updatedAt)
+                ? prev
+                : { ...prev, lastSyncAt: res.updatedAt || meta.updatedAt }
+            );
           }
         }
       } finally {
@@ -207,7 +278,10 @@ export function useSupabaseCloudSync({
       clearInterval(intervalId);
     };
   }, [
-    supabaseConfig,
+    isAutoSyncEnabled,
+    cfgUrl,
+    cfgAnonKey,
+    cfgCoupleCode,
     isBusyEditing,
     applyRemoteCloudMerge
   ]);
