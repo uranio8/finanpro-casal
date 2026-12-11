@@ -1,5 +1,15 @@
 const SUPABASE_CONFIG_KEY = 'finanpro_supabase_config_v1';
 
+const ENV_SUPABASE_URL = (import.meta.env?.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+const ENV_SUPABASE_ANON_KEY = (import.meta.env?.VITE_SUPABASE_ANON_KEY || '').trim();
+const ENV_DEFAULT_COUPLE_CODE = (
+  import.meta.env?.VITE_SUPABASE_DEFAULT_COUPLE_CODE || 'wesley-beatriz-2026'
+).trim();
+
+export function hasEmbeddedSupabaseEnv() {
+  return Boolean(ENV_SUPABASE_URL && ENV_SUPABASE_URL.startsWith('http') && ENV_SUPABASE_ANON_KEY);
+}
+
 export const SUPABASE_SQL_SETUP = `-- Execute este script no SQL Editor do seu projeto gratuito no Supabase:
 CREATE TABLE IF NOT EXISTS public.couple_sync (
   couple_code TEXT PRIMARY KEY,
@@ -14,33 +24,36 @@ CREATE POLICY "Allow couple_sync public access"
   ON public.couple_sync
   FOR ALL
   USING (true)
-  WITH CHECK (true);`;
+  WITH CHECK (true);
+
+-- Habilita atualização em tempo real entre celulares:
+ALTER PUBLICATION supabase_realtime ADD TABLE public.couple_sync;`;
 
 export function getSupabaseConfig() {
   try {
     const raw = localStorage.getItem(SUPABASE_CONFIG_KEY);
     if (!raw) {
       return {
-        url: '',
-        anonKey: '',
-        coupleCode: 'wesley-beatriz-2026',
+        url: ENV_SUPABASE_URL,
+        anonKey: ENV_SUPABASE_ANON_KEY,
+        coupleCode: ENV_DEFAULT_COUPLE_CODE,
         autoSync: true,
         lastSyncAt: null
       };
     }
     const parsed = JSON.parse(raw);
     return {
-      url: (parsed.url || '').trim(),
-      anonKey: (parsed.anonKey || '').trim(),
-      coupleCode: (parsed.coupleCode || 'wesley-beatriz-2026').trim(),
+      url: (parsed.url || ENV_SUPABASE_URL || '').trim().replace(/\/+$/, ''),
+      anonKey: (parsed.anonKey || ENV_SUPABASE_ANON_KEY || '').trim(),
+      coupleCode: (parsed.coupleCode || ENV_DEFAULT_COUPLE_CODE).trim(),
       autoSync: parsed.autoSync !== false,
       lastSyncAt: parsed.lastSyncAt || null
     };
   } catch (e) {
     return {
-      url: '',
-      anonKey: '',
-      coupleCode: 'wesley-beatriz-2026',
+      url: ENV_SUPABASE_URL,
+      anonKey: ENV_SUPABASE_ANON_KEY,
+      coupleCode: ENV_DEFAULT_COUPLE_CODE,
       autoSync: true,
       lastSyncAt: null
     };
@@ -49,9 +62,9 @@ export function getSupabaseConfig() {
 
 export function saveSupabaseConfig(config) {
   const clean = {
-    url: (config.url || '').trim().replace(/\/+$/, ''),
-    anonKey: (config.anonKey || '').trim(),
-    coupleCode: (config.coupleCode || 'wesley-beatriz-2026').trim(),
+    url: (config.url || ENV_SUPABASE_URL || '').trim().replace(/\/+$/, ''),
+    anonKey: (config.anonKey || ENV_SUPABASE_ANON_KEY || '').trim(),
+    coupleCode: (config.coupleCode || ENV_DEFAULT_COUPLE_CODE).trim(),
     autoSync: config.autoSync !== false,
     lastSyncAt: config.lastSyncAt || null
   };
@@ -61,6 +74,179 @@ export function saveSupabaseConfig(config) {
     console.warn('Falha ao salvar configuração Supabase localmente:', e);
   }
   return clean;
+}
+
+export function buildCouplePairingLink(customCfg) {
+  const cfg = customCfg || getSupabaseConfig();
+  if (typeof window === 'undefined' || !isSupabaseConfigured(cfg)) return '';
+  const baseUrl = `${window.location.origin}${window.location.pathname}`;
+  const cleanCode = (cfg.coupleCode || ENV_DEFAULT_COUPLE_CODE).trim();
+
+  if (
+    hasEmbeddedSupabaseEnv() &&
+    cfg.url.replace(/\/+$/, '') === ENV_SUPABASE_URL &&
+    cfg.anonKey === ENV_SUPABASE_ANON_KEY
+  ) {
+    return `${baseUrl}?pair=${encodeURIComponent(cleanCode)}`;
+  }
+
+  const payload = JSON.stringify({
+    c: cleanCode,
+    u: cfg.url.replace(/\/+$/, ''),
+    k: cfg.anonKey
+  });
+  const encoded = btoa(unescape(encodeURIComponent(payload)))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+  return `${baseUrl}#pair_cfg=${encoded}`;
+}
+
+export function extractPairingFromLocation() {
+  if (typeof window === 'undefined') return null;
+  try {
+    const url = new URL(window.location.href);
+    const pairCode = url.searchParams.get('pair');
+    if (pairCode && pairCode.trim()) {
+      url.searchParams.delete('pair');
+      window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
+      return { coupleCode: pairCode.trim() };
+    }
+
+    const hash = window.location.hash || '';
+    if (hash.startsWith('#pair_cfg=')) {
+      const b64url = hash.slice('#pair_cfg='.length).split('&')[0];
+      const b64 = b64url.replace(/-/g, '+').replace(/_/g, '/');
+      const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+      const decoded = JSON.parse(decodeURIComponent(escape(atob(padded))));
+      window.history.replaceState({}, document.title, url.pathname + url.search);
+      if (decoded && decoded.c && decoded.u && decoded.k) {
+        return {
+          coupleCode: String(decoded.c).trim(),
+          url: String(decoded.u).trim().replace(/\/+$/, ''),
+          anonKey: String(decoded.k).trim()
+        };
+      }
+    }
+  } catch (e) {
+    console.warn('Falha ao ler link de pareamento:', e);
+  }
+  return null;
+}
+
+export function subscribeCoupleRealtime(cfg, onRemoteChange) {
+  if (
+    typeof WebSocket === 'undefined' ||
+    !isSupabaseConfigured(cfg) ||
+    !cfg.url.startsWith('http')
+  ) {
+    return () => {};
+  }
+
+  let closedByCaller = false;
+  let ws = null;
+  let heartbeatTimer = null;
+  let reconnectTimer = null;
+  let refCounter = 1;
+
+  const wsBase = cfg.url.replace(/^http/, 'ws').replace(/\/+$/, '');
+  const wsUrl = `${wsBase}/realtime/v1/websocket?apikey=${encodeURIComponent(
+    cfg.anonKey
+  )}&vsn=1.0.0`;
+  const topic = `realtime:public:couple_sync:couple_code=eq.${cfg.coupleCode}`;
+
+  const connect = () => {
+    if (closedByCaller) return;
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch {
+      return;
+    }
+
+    ws.onopen = () => {
+      if (closedByCaller) {
+        ws.close();
+        return;
+      }
+      ws.send(
+        JSON.stringify({
+          topic,
+          event: 'phx_join',
+          payload: {
+            config: {
+              broadcast: { self: false },
+              presence: { key: '' },
+              postgres_changes: [
+                {
+                  event: '*',
+                  schema: 'public',
+                  table: 'couple_sync',
+                  filter: `couple_code=eq.${cfg.coupleCode}`
+                }
+              ]
+            }
+          },
+          ref: String(refCounter++)
+        })
+      );
+
+      heartbeatTimer = setInterval(() => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({
+              topic: 'phoenix',
+              event: 'heartbeat',
+              payload: {},
+              ref: String(refCounter++)
+            })
+          );
+        }
+      }, 25000);
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg?.event === 'postgres_changes') {
+          const record = msg?.payload?.data?.record || msg?.payload?.record;
+          if (onRemoteChange) onRemoteChange(record);
+        }
+      } catch {
+        // ignore malformed frames
+      }
+    };
+
+    ws.onclose = () => {
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      if (!closedByCaller) {
+        reconnectTimer = setTimeout(connect, 5000);
+      }
+    };
+
+    ws.onerror = () => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.close();
+      }
+    };
+  };
+
+  connect();
+
+  return () => {
+    closedByCaller = true;
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    if (ws) {
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    }
+  };
 }
 
 export function isSupabaseConfigured(cfg = getSupabaseConfig()) {

@@ -9,7 +9,9 @@ import {
   pushStateToSupabase,
   pullStateFromSupabase,
   checkRemoteUpdatedAt,
-  mergeCloudAndLocalState
+  mergeCloudAndLocalState,
+  extractPairingFromLocation,
+  subscribeCoupleRealtime
 } from '../utils/supabaseSync';
 
 export function useSupabaseCloudSync({
@@ -19,7 +21,23 @@ export function useSupabaseCloudSync({
   isBusyEditing = false,
   showToast
 }) {
-  const [supabaseConfig, setSupabaseConfig] = useState(() => getSupabaseConfig());
+  const pairedOnLoadRef = useRef(false);
+  const [supabaseConfig, setSupabaseConfig] = useState(() => {
+    const baseCfg = getSupabaseConfig();
+    const pairing = extractPairingFromLocation();
+    if (pairing && pairing.coupleCode) {
+      pairedOnLoadRef.current = true;
+      return saveSupabaseConfig({
+        ...baseCfg,
+        ...(pairing.url ? { url: pairing.url } : {}),
+        ...(pairing.anonKey ? { anonKey: pairing.anonKey } : {}),
+        coupleCode: pairing.coupleCode,
+        autoSync: true,
+        lastSyncAt: null
+      });
+    }
+    return baseCfg;
+  });
   const [cloudSyncStatus, setCloudSyncStatus] = useState('idle'); // 'idle' | 'syncing' | 'synced' | 'error'
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -272,10 +290,41 @@ export function useSupabaseCloudSync({
     document.addEventListener('visibilitychange', onFocusOrVisible);
     const intervalId = setInterval(checkAndPullIfNewer, 8000);
 
+    const unsubscribeRealtime = subscribeCoupleRealtime(latestConfigRef.current, async (record) => {
+      if (isPushPendingRef.current || hasDirtyPushRef.current || isPushingNowRef.current) return;
+      if (isBusyEditing) return;
+      const remoteUpdatedAt = record?.updated_at || null;
+      const remoteMs = remoteUpdatedAt ? new Date(remoteUpdatedAt).getTime() : 0;
+      const localMs = lastSyncedAtRef.current ? new Date(lastSyncedAtRef.current).getTime() : 0;
+      if (remoteMs && remoteMs <= localMs) return;
+
+      if (record?.payload && typeof record.payload === 'object') {
+        skipNextAutoPushRef.current = true;
+        lastSyncedAtRef.current = remoteUpdatedAt || new Date().toISOString();
+        applyRemoteCloudMerge(record.payload);
+        setCloudSyncStatus('synced');
+        setSupabaseConfig((prev) =>
+          prev.lastSyncAt === lastSyncedAtRef.current
+            ? prev
+            : { ...prev, lastSyncAt: lastSyncedAtRef.current }
+        );
+      } else {
+        checkAndPullIfNewer();
+      }
+    });
+
+    if (pairedOnLoadRef.current) {
+      pairedOnLoadRef.current = false;
+      if (showToast) {
+        showToast('Dispositivo pareado com o casal! Sincronizando dados... 🔗☁️');
+      }
+    }
+
     return () => {
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
       clearInterval(intervalId);
+      unsubscribeRealtime();
     };
   }, [
     isAutoSyncEnabled,
@@ -283,7 +332,8 @@ export function useSupabaseCloudSync({
     cfgAnonKey,
     cfgCoupleCode,
     isBusyEditing,
-    applyRemoteCloudMerge
+    applyRemoteCloudMerge,
+    showToast
   ]);
 
   // Monitoramento de reconexão offline -> online

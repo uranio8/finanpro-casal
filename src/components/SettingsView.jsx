@@ -2,7 +2,12 @@ import React, { useState } from 'react';
 import { THEMES } from '../data/initialState';
 import { formatCurrency, getCategories } from '../utils/formatters';
 import CurrencyInput from './CurrencyInput';
-import { SUPABASE_SQL_SETUP, isSupabaseConfigured } from '../utils/supabaseSync';
+import {
+  SUPABASE_SQL_SETUP,
+  isSupabaseConfigured,
+  buildCouplePairingLink,
+  hasEmbeddedSupabaseEnv
+} from '../utils/supabaseSync';
 import { SUPABASE_AI_EDGE_FUNCTION_TEMPLATE } from '../utils/aiCopilotService';
 
 const CATEGORY_ICONS = [
@@ -60,7 +65,9 @@ export default function SettingsView({
   });
   const [showSqlGuide, setShowSqlGuide] = useState(false);
   const [showAiEdgeGuide, setShowAiEdgeGuide] = useState(false);
+  const [copiedPairLink, setCopiedPairLink] = useState(false);
   const [importError, setImportError] = useState(null);
+  const embeddedCloud = hasEmbeddedSupabaseEnv();
 
   const [coupleForm, setCoupleForm] = useState({
     partner1Name: couple.partner1Name || 'Wesley',
@@ -826,6 +833,70 @@ export default function SettingsView({
             >
               {SUPABASE_SQL_SETUP}
             </pre>
+          </div>
+        )}
+
+        {isSupabaseConfigured(cloudForm) && (
+          <div
+            style={{
+              background: 'var(--primary-soft)',
+              border: '1px solid var(--primary)',
+              borderRadius: '14px',
+              padding: '14px 16px',
+              marginBottom: '16px',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '12px',
+              flexWrap: 'wrap'
+            }}
+          >
+            <div>
+              <strong style={{ fontSize: '14px', color: 'var(--text-main)' }}>
+                <i className="fa-solid fa-link text-emerald"></i> Conectar Outro Celular em 1 Clique
+              </strong>
+              <p className="text-muted" style={{ fontSize: '12px', margin: '4px 0 0' }}>
+                {embeddedCloud
+                  ? 'Nuvem automática ativa! Envie o link abaixo para o outro aparelho conectar sem precisar digitar chaves.'
+                  : 'Envie este link para o outro aparelho configurar a nuvem e o código do casal automaticamente ao abrir.'}
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={async () => {
+                  if (onSaveSupabaseConfig) onSaveSupabaseConfig(cloudForm);
+                  const link = buildCouplePairingLink(cloudForm);
+                  if (!link) return;
+                  try {
+                    await navigator.clipboard.writeText(link);
+                    setCopiedPairLink(true);
+                    setTimeout(() => setCopiedPairLink(false), 3000);
+                  } catch {
+                    window.prompt('Copie o link de pareamento abaixo:', link);
+                  }
+                }}
+              >
+                <i className={`fa-solid ${copiedPairLink ? 'fa-check' : 'fa-copy'}`}></i>{' '}
+                {copiedPairLink ? 'Link Copiado!' : 'Copiar Link de Pareamento'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-soft"
+                onClick={() => {
+                  if (onSaveSupabaseConfig) onSaveSupabaseConfig(cloudForm);
+                  const link = buildCouplePairingLink(cloudForm);
+                  if (!link) return;
+                  const msg = encodeURIComponent(
+                    `Oi! Abre esse link no seu celular para conectar automaticamente no nosso FinanPro! 💕\n${link}`
+                  );
+                  window.open(`https://wa.me/?text=${msg}`, '_blank', 'noopener,noreferrer');
+                }}
+              >
+                <i className="fa-brands fa-whatsapp text-emerald"></i> Enviar no WhatsApp
+              </button>
+            </div>
           </div>
         )}
 
