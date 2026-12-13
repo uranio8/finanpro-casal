@@ -155,6 +155,47 @@ export function getAutoWeekOfMonth(dateStr) {
   return 'Semana 5';
 }
 
+function parseWeekNumber(weekLabel) {
+  const m = String(weekLabel || '').match(/(\d+)/);
+  return m ? Math.min(5, Math.max(1, parseInt(m[1], 10))) : 1;
+}
+
+export function getNextUberWorkWeek(extraIncomes = [], dateStr, excludeId = null) {
+  const baseWeekNum = parseWeekNumber(getAutoWeekOfMonth(dateStr));
+  if (!dateStr || !dateStr.includes('-')) return `Semana ${baseWeekNum}`;
+  const ym = dateStr.slice(0, 7);
+
+  const closedBeforeOrOn = (extraIncomes || []).filter((item) => {
+    if (!item || item.id === excludeId) return false;
+    if (item.type !== 'uber') return false;
+    if (!item.date || !item.date.startsWith(ym)) return false;
+    if (item.date > dateStr) return false;
+    return Boolean(item.tankClosed || item.status === 'received');
+  });
+
+  if (closedBeforeOrOn.length === 0) {
+    return `Semana ${baseWeekNum}`;
+  }
+
+  const maxClosedWeekNum = closedBeforeOrOn.reduce(
+    (max, item) => Math.max(max, parseWeekNumber(item.weekOfMonth)),
+    0
+  );
+  const nextWeekNum = Math.min(5, Math.max(baseWeekNum, maxClosedWeekNum + 1));
+  return `Semana ${nextWeekNum}`;
+}
+
+export function getTankClosedDate(item) {
+  if (!item) return '';
+  if (item.closedDate) return item.closedDate;
+  if (!item.tankClosed && item.status !== 'received') return '';
+  const logDates = Array.isArray(item.tankLogs)
+    ? item.tankLogs.map((l) => l?.date).filter(Boolean).sort()
+    : [];
+  if (logDates.length > 0) return logDates[logDates.length - 1];
+  return item.date || '';
+}
+
 export function computeTankMonthSplit(startDateStr, daysCount = 1, fuelCost = 0) {
   const safeDays = Math.max(1, Math.round(Number(daysCount) || 1));
   const safeFuel = Math.max(0, Number(fuelCost) || 0);

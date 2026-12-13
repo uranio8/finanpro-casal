@@ -1526,16 +1526,22 @@ export default function App() {
       closedNow = !targetItem.tankClosed;
       const targetYm = targetItem.date ? targetItem.date.slice(0, 7) : prev.selectedMonth;
 
-      const nextExtraIncomes = (prev.extraIncomes || []).map((item) =>
-        item.id === tankId
-          ? {
-              ...item,
-              tankClosed: closedNow,
-              status: closedNow ? 'received' : 'pending',
-              updatedAt: nowIso
-            }
-          : item
-      );
+      const nextExtraIncomes = (prev.extraIncomes || []).map((item) => {
+        if (item.id !== tankId) return item;
+        const logDates = Array.isArray(item.tankLogs)
+          ? item.tankLogs.map((l) => l?.date).filter(Boolean).sort()
+          : [];
+        const inferredClosedDate =
+          item.closedDate ||
+          (logDates.length > 0 ? logDates[logDates.length - 1] : nowIso.slice(0, 10));
+        return {
+          ...item,
+          tankClosed: closedNow,
+          status: closedNow ? 'received' : 'pending',
+          ...(closedNow ? { closedDate: inferredClosedDate } : {}),
+          updatedAt: nowIso
+        };
+      });
 
       const nextState = {
         ...prev,

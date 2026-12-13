@@ -10,7 +10,9 @@ import {
   computeTankMonthSplit,
   syncMonthIncomeAndTitheTransactions,
   computeAnnualCashFlow,
-  simulatePurchaseImpact
+  simulatePurchaseImpact,
+  getNextUberWorkWeek,
+  getTankClosedDate
 } from './formatters';
 
 describe('formatCurrencyInput & parseCurrencyInput', () => {
@@ -715,6 +717,34 @@ describe('simulatePurchaseImpact & reliefMilestones', () => {
     });
     expect(simExceed.cardImpact.exceedsLimit).toBe(true);
     expect(simExceed.verdict).toBe('negative');
+  });
+});
+
+describe('getNextUberWorkWeek & getTankClosedDate', () => {
+  it('advances Uber work week after closed tanks even if day <= 14', () => {
+    const existingTanks = [
+      { id: 'u1', type: 'uber', date: '2026-12-01', weekOfMonth: 'Semana 1', tankClosed: true, status: 'received' },
+      { id: 'u2', type: 'uber', date: '2026-12-08', weekOfMonth: 'Semana 2', tankClosed: true, status: 'received' }
+    ];
+
+    expect(getNextUberWorkWeek(existingTanks, '2026-12-13')).toBe('Semana 3');
+  });
+
+  it('infers closedDate from latest tankLog when explicit closedDate is absent', () => {
+    const closedTank = {
+      id: 'u2',
+      type: 'uber',
+      date: '2026-12-08',
+      tankClosed: true,
+      tankLogs: [
+        { id: 'l1', date: '2026-12-08', amount: 150 },
+        { id: 'l2', date: '2026-12-10', amount: 200 }
+      ]
+    };
+
+    expect(getTankClosedDate(closedTank)).toBe('2026-12-10');
+    expect(getTankClosedDate({ ...closedTank, closedDate: '2026-12-12' })).toBe('2026-12-12');
+    expect(getTankClosedDate({ id: 'u3', type: 'uber', date: '2026-12-13', tankClosed: false })).toBe('');
   });
 });
 

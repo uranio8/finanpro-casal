@@ -5,6 +5,8 @@ import {
   getMonthLabel,
   getMonthlyExtraNetSummary,
   getAutoWeekOfMonth,
+  getNextUberWorkWeek,
+  getTankClosedDate,
   computeUberItemBreakdown,
   splitJointAmount
 } from '../utils/formatters';
@@ -178,7 +180,10 @@ export default function ExtraIncomeView({
     setEditingId(null);
     setShowUberAdvanced(false);
     const startDt = getSmartDefaultDate();
-    const autoWeek = getAutoWeekOfMonth(startDt);
+    const autoWeek =
+      type === 'uber'
+        ? getNextUberWorkWeek(extraIncomes, startDt)
+        : getAutoWeekOfMonth(startDt);
 
     const defaultOwner =
       ownerFilter === 'joint'
@@ -236,6 +241,7 @@ export default function ExtraIncomeView({
       studentOrClient: type === 'uber' ? 'Uber' : type === 'commission' ? '🎵 TikTok Shop' : '',
       weekOfMonth: autoWeek,
       date: startDt,
+      closedDate: '',
       hoursOrQty: type === 'class' ? 2 : 1,
       unitPrice: type === 'class' ? 90 : 100,
       fuelCost: '',
@@ -319,6 +325,7 @@ export default function ExtraIncomeView({
       studentOrClient: item.studentOrClient || '',
       weekOfMonth: item.weekOfMonth || getAutoWeekOfMonth(item.date),
       date: item.date || getSmartDefaultDate(),
+      closedDate: item.closedDate || '',
       hoursOrQty: item.hoursOrQty || 1,
       unitPrice: item.unitPrice || Math.max(0, Number(item.amount || 0)),
       fuelCost: bd.fuelCost > 0 ? bd.fuelCost : '',
@@ -686,7 +693,8 @@ export default function ExtraIncomeView({
       const draftItem = {
         ...form,
         title: autoTitle,
-        weekOfMonth: autoWeek,
+        weekOfMonth: form.weekOfMonth || autoWeek,
+        closedDate: form.closedDate || '',
         studentOrClient: isFruits
           ? cleanedFruitItems.map((f) => f.name).join(', ')
           : form.appPlatform || 'Uber',
@@ -1256,7 +1264,13 @@ export default function ExtraIncomeView({
             <strong style={{ fontSize: '15px' }}>
               {isFruits
                 ? `${batch.title} · Compra ${formatDateBR(batch.date)}`
-                : `⛽ Abastecido em ${formatDateBR(batch.date)}`}{' '}
+                : (() => {
+                    const tankEnd = getTankClosedDate(batch);
+                    if (isClosedAndCounted && tankEnd && tankEnd !== batch.date) {
+                      return `⛽ ${formatDateBR(batch.date)} até ${formatDateBR(tankEnd)}`;
+                    }
+                    return `⛽ Abastecido em ${formatDateBR(batch.date)}`;
+                  })()}{' '}
               <small style={{ fontWeight: 500, color: 'var(--text-muted)' }}>
                 ({batch.weekOfMonth})
               </small>
@@ -3724,21 +3738,10 @@ export default function ExtraIncomeView({
                           setForm((prev) => ({
                             ...prev,
                             date: nextDt,
-                            weekOfMonth: getAutoWeekOfMonth(nextDt)
+                            weekOfMonth: getNextUberWorkWeek(extraIncomes, nextDt, editingId)
                           }));
                         }}
                       />
-                      <small
-                        style={{
-                          color: 'var(--primary)',
-                          fontWeight: 600,
-                          fontSize: '11.5px',
-                          marginTop: '3px',
-                          display: 'block'
-                        }}
-                      >
-                        📅 Entra automaticamente na {getAutoWeekOfMonth(form.date)}
-                      </small>
                     </div>
 
                     <div className="form-group">
@@ -3750,6 +3753,39 @@ export default function ExtraIncomeView({
                         value={form.fuelCost}
                         onChange={(e) => setForm({ ...form, fuelCost: e.target.value })}
                       />
+                    </div>
+                  </div>
+
+                  <div className="form-grid-2">
+                    <div className="form-group">
+                      <label htmlFor="ext-uber-week">Semana de Trabalho *</label>
+                      <select
+                        id="ext-uber-week"
+                        value={form.weekOfMonth}
+                        onChange={(e) => setForm({ ...form, weekOfMonth: e.target.value })}
+                      >
+                        {WEEKS.map((w) => (
+                          <option key={w} value={w}>
+                            {w}
+                          </option>
+                        ))}
+                      </select>
+                      <small style={{ color: 'var(--text-muted)', fontSize: '11px' }}>
+                        Avança automaticamente após fechar o tanque anterior
+                      </small>
+                    </div>
+
+                    <div className="form-group">
+                      <label htmlFor="ext-uber-closed-date">Data de Fechamento (Opcional)</label>
+                      <input
+                        id="ext-uber-closed-date"
+                        type="date"
+                        value={form.closedDate || ''}
+                        onChange={(e) => setForm({ ...form, closedDate: e.target.value })}
+                      />
+                      <small style={{ color: 'var(--text-muted)', fontSize: '11px' }}>
+                        Preenchida automaticamente ao clicar em Fechar Tanque
+                      </small>
                     </div>
                   </div>
 
