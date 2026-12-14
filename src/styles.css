@@ -5085,6 +5085,31 @@ td.text-center .row-actions {
   grid-template-columns: 1fr;
 }
 
+/* Assistente IA: Formatação rica de listas e títulos */
+.ai-bubble-spacer {
+  height: 7px;
+}
+
+.ai-bubble-bullet {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-top: 4px;
+  line-height: 1.45;
+}
+
+.ai-bubble-dot {
+  color: var(--primary);
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.ai-bubble-heading {
+  font-weight: 700;
+  color: var(--primary);
+  margin-top: 4px;
+}
+
 @media print {
   .sidebar,
   .topbar,

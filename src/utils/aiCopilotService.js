@@ -453,6 +453,44 @@ export function buildFinancialSnapshotSummary(state = {}) {
     })[0];
   })();
 
+  const cardsSummary = cards.map((c) => {
+    const monthInvoice = monthExpenses
+      .filter((t) => t.paymentMethod === 'Cartão de Crédito' && t.cardId === c.id)
+      .reduce((a, t) => a + Number(t.amount || 0), 0);
+    const blockedLimit = transactions
+      .filter(
+        (t) =>
+          t.type === 'expense' &&
+          t.paymentMethod === 'Cartão de Crédito' &&
+          t.cardId === c.id &&
+          t.status === 'pending'
+      )
+      .reduce((a, t) => a + Number(t.amount || 0), 0);
+    const limit = Number(c.limit || 0);
+    return {
+      id: c.id,
+      name: c.name,
+      closingDay: c.closingDay || 10,
+      dueDay: c.dueDay || 15,
+      limit,
+      monthInvoice: Number(monthInvoice.toFixed(2)),
+      blockedLimit: Number(blockedLimit.toFixed(2)),
+      availableLimit: limit > 0 ? Number((limit - blockedLimit).toFixed(2)) : null
+    };
+  });
+
+  const upcomingRelief = [1, 2, 3].map((offset) => {
+    const ym = shiftYearMonth(selectedMonth, offset);
+    const pendingTotal = transactions
+      .filter((t) => t.type === 'expense' && t.status === 'pending' && t.dueDate?.startsWith(ym))
+      .reduce((a, t) => a + Number(t.amount || 0), 0);
+    return {
+      month: ym,
+      label: getMonthLabel(ym),
+      pendingExpenses: Number(pendingTotal.toFixed(2))
+    };
+  });
+
   return {
     selectedMonth,
     totalIncome: Number(totalIncome.toFixed(2)),
@@ -460,9 +498,13 @@ export function buildFinancialSnapshotSummary(state = {}) {
     paidExpense: Number(paidExpense.toFixed(2)),
     pendingExpense: Number(pendingExpense.toFixed(2)),
     freeBalance,
+    extraReceivedLucro: Number((extraSummary.totalReceivedLucroLivre || 0).toFixed(2)),
+    extraPendingLucro: Number((extraSummary.totalPendingLucroLivre || 0).toFixed(2)),
     openTanksAndBatches,
     pendingBills,
     goalsList,
+    cardsSummary,
+    upcomingRelief,
     cardBestHint
   };
 }
@@ -540,8 +582,10 @@ ${draftsSummary}
 
 RESUMO FINANCEIRO REAL DO MÊS (${selectedMonth}):
 - Renda Total: R$ ${snapshot.totalIncome.toFixed(2)} | Despesas Totais: R$ ${snapshot.totalExpense.toFixed(2)} (Pagas: R$ ${snapshot.paidExpense.toFixed(2)} / Faltam: R$ ${snapshot.pendingExpense.toFixed(2)})
-- Saldo Livre Previsto: R$ ${snapshot.freeBalance.toFixed(2)}
+- Saldo Livre Previsto: R$ ${snapshot.freeBalance.toFixed(2)} | Renda Extra Lucro Livre (Recebido: R$ ${snapshot.extraReceivedLucro.toFixed(2)} / Em apuração: R$ ${snapshot.extraPendingLucro.toFixed(2)})
+- Faturas e Limites dos Cartões: ${snapshot.cardsSummary.length > 0 ? JSON.stringify(snapshot.cardsSummary) : 'Nenhum'}
 - Melhor cartão hoje (prazo maior): ${snapshot.cardBestHint ? `${snapshot.cardBestHint.name} (fecha dia ${snapshot.cardBestHint.closingDay}, vence dia ${snapshot.cardBestHint.dueDay})` : 'Nenhum'}
+- Previsão Próximos 3 Meses (despesas pendentes): ${JSON.stringify(snapshot.upcomingRelief)}
 - Tanques Uber / Lotes de Frutas ABERTOS: ${snapshot.openTanksAndBatches.length > 0 ? JSON.stringify(snapshot.openTanksAndBatches) : 'Nenhum aberto'}
 - Contas Pendentes do Mês (amostra): ${snapshot.pendingBills.length > 0 ? JSON.stringify(snapshot.pendingBills.slice(0, 12)) : 'Nenhuma'}
 - Caixinhas / Metas Ativas: ${snapshot.goalsList.length > 0 ? JSON.stringify(snapshot.goalsList) : 'Nenhuma'}
@@ -614,6 +658,10 @@ export function extractJsonFromAiResponse(rawText = '') {
     const lastBrace = trimmed.lastIndexOf('}');
     if (firstBrace >= 0 && lastBrace > firstBrace) {
       return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
+    }
+    // Se a IA respondeu apenas em texto conversacional sem JSON, preserva a resposta amigável
+    if (trimmed.length >= 4 && !trimmed.startsWith('<')) {
+      return { reply: trimmed, mode: 'keep', items: [] };
     }
     throw new Error('Não foi possível interpretar o formato retornado pela IA.');
   }
@@ -902,7 +950,14 @@ export function buildCommitPayloadFromAiDrafts(drafts = [], state = {}) {
           qtySold: Number(d.qtySold) > 0 ? Number(d.qtySold) : 0,
           unit: d.unit || '',
           label: d.title,
-          amount: Number(Number(d.amount || 0).toFixed(2))
+          amount: Number(Number(d.amount || 0).toFixed(2)),
+          ...(d.logKind === 'expense'
+            ? {
+                paymentMethod: d.paymentMethod || 'PIX',
+                cardId: d.paymentMethod === 'Cartão de Crédito' ? d.cardId || '' : '',
+                linkToTransactions: d.linkToTransactions !== false
+              }
+            : {})
         }
       });
       return;
@@ -1293,8 +1348,26 @@ export function runLocalSmartFallback({
     };
   }
 
-  // 3. Se já existem rascunhos na tela e o usuário pediu ajustes em lote pelo texto
+  // 3. Se já existem rascunhos na tela e o usuário pediu ajustes (pontual por número do item ou em lote)
   if (currentDrafts.length > 0 && normMsg) {
+    const removeItemMatch = normMsg.match(/\b(?:remove|apaga|exclui|tira|deleta)\s*(?:o\s*)?(?:item\s*)?#?(\d+)\b/);
+    if (removeItemMatch) {
+      const idxToRemove = parseInt(removeItemMatch[1], 10) - 1;
+      if (idxToRemove >= 0 && idxToRemove < currentDrafts.length) {
+        const removed = currentDrafts[idxToRemove];
+        const remaining = currentDrafts.filter((_, idx) => idx !== idxToRemove);
+        return {
+          reply: `Removi o item **#${idxToRemove + 1} (${removed.title})** do rascunho ao lado.`,
+          mode: 'replace',
+          items: normalizeAiDraftItems(remaining, state),
+          usedFallback: true
+        };
+      }
+    }
+
+    const targetItemMatch = normMsg.match(/\bitem\s*#?(\d+)\b/);
+    const targetIdx = targetItemMatch ? parseInt(targetItemMatch[1], 10) - 1 : -1;
+
     const matchedCard = cards.find((c) =>
       normMsg.includes(normalizeTextForMatch(c.name.split(' ')[0]))
     );
@@ -1321,10 +1394,11 @@ export function runLocalSmartFallback({
       wantsP1 ||
       wantsP2 ||
       (instMatch && !/\d+[,\.]\d{2}/.test(normMsg)) ||
-      (matchedCat && /\b(categoria|tudo|marca|muda|coloca)\b/.test(normMsg));
+      (matchedCat && /\b(categoria|tudo|marca|muda|coloca|item)\b/.test(normMsg));
 
     if (isRefinementCommand) {
-      const updated = currentDrafts.map((d) => {
+      const updated = currentDrafts.map((d, idx) => {
+        if (targetIdx >= 0 && idx !== targetIdx) return d;
         const next = { ...d };
         if (wantsPix) {
           next.paymentMethod = 'PIX';
@@ -1359,7 +1433,10 @@ export function runLocalSmartFallback({
       });
 
       return {
-        reply: 'Prontinho! Atualizei os lançamentos do rascunho conforme sua orientação. Confira ao lado se ficou exatamente como vocês querem!',
+        reply:
+          targetIdx >= 0
+            ? `Prontinho! Atualizei apenas o **item #${targetIdx + 1}** no rascunho ao lado.`
+            : 'Prontinho! Atualizei os lançamentos do rascunho conforme sua orientação. Confira ao lado se ficou exatamente como vocês querem!',
         mode: 'replace',
         items: normalizeAiDraftItems(updated, state),
         usedFallback: true
@@ -1413,7 +1490,7 @@ export function runLocalSmartFallback({
   }
 
   const isConsultativeQuestion =
-    /\b(saldo livre|quanto.*(sobra|falta|gastar|posso)|qual cartao|melhor cartao|posso comprar|como esta.*mes|resumo do mes|alivio)\b/.test(
+    /\b(saldo livre|quanto.*(sobra|falta|gastar|posso|vem)|qual cartao|melhor cartao|posso comprar|como esta.*mes|resumo do mes|alivio|faturas?|limites?|cartoes|cartao|metas?|caixinhas?|objetivos?|parcelas?|termina|terminam|pendentes?|vencimentos?|como esta.*uber|renda extra)\b/.test(
       normMsg
     ) && !/\b(gastei|comprei|paguei|recebi|vendi|fiz|rodei|guardei|muda|altera|apaga|exclui|fecha)\b/.test(normMsg);
 
@@ -1444,6 +1521,101 @@ export function runLocalSmartFallback({
       const c = snapshot.cardBestHint;
       return {
         reply: `💳 Hoje o melhor cartão para prazo maior é o **${c.name}** (fecha dia **${c.closingDay}** e vence dia **${c.dueDay}**). Quer lançar alguma compra nele?`,
+        mode: 'keep',
+        items: [],
+        usedFallback: true
+      };
+    }
+
+    if (/\b(faturas?|limites?|cartao|cartoes)\b/.test(normMsg)) {
+      if (snapshot.cardsSummary.length === 0) {
+        return {
+          reply: '💳 Vocês ainda não têm cartões cadastrados. Cadastre na aba **Cartões & Faturas**!',
+          mode: 'keep',
+          items: [],
+          usedFallback: true
+        };
+      }
+      const lines = snapshot.cardsSummary.map(
+        (c) =>
+          `• **${c.name}:** Fatura do mês **${fmtBr(c.monthInvoice)}** · Tomado total: ${fmtBr(c.blockedLimit)}${
+            c.availableLimit !== null ? ` · Livre: **${fmtBr(c.availableLimit)}**` : ''
+          } (fecha ${c.closingDay} / vence ${c.dueDay})`
+      );
+      return {
+        reply: `💳 **Raio-X dos Cartões (${snapshot.selectedMonth}):**\n${lines.join('\n')}${
+          snapshot.cardBestHint
+            ? `\n\n💡 Melhor cartão hoje para ganhar prazo: **${snapshot.cardBestHint.name}**`
+            : ''
+        }`,
+        mode: 'keep',
+        items: [],
+        usedFallback: true
+      };
+    }
+
+    if (/\b(meta|metas|caixinha|caixinhas|objetivo)\b/.test(normMsg)) {
+      if (snapshot.goalsList.length === 0) {
+        return {
+          reply: '🎯 Nenhuma caixinha/meta cadastrada ainda. Você pode criar na aba **Metas & Checklist**!',
+          mode: 'keep',
+          items: [],
+          usedFallback: true
+        };
+      }
+      const lines = snapshot.goalsList.map((g) => {
+        const rem = Math.max(0, g.targetAmount - g.currentAmount);
+        const pct = g.targetAmount > 0 ? Math.min(100, Math.round((g.currentAmount / g.targetAmount) * 100)) : 0;
+        return `• **${g.title}:** ${fmtBr(g.currentAmount)} de ${fmtBr(g.targetAmount)} (**${pct}%**) — faltam **${fmtBr(rem)}**`;
+      });
+      return {
+        reply: `🎯 **Progresso das Caixinhas & Metas:**\n${lines.join('\n')}`,
+        mode: 'keep',
+        items: [],
+        usedFallback: true
+      };
+    }
+
+    if (/\b(alivio|quando termina|terminam|proximos meses|parcela|parcelas)\b/.test(normMsg)) {
+      const lines = snapshot.upcomingRelief.map(
+        (m) => `• **${m.label}:** ${fmtBr(m.pendingExpenses)} em contas/parcelas previstas`
+      );
+      return {
+        reply: `📅 **Previsão dos Próximos 3 Meses:**\n${lines.join('\n')}\n\n💡 Compare com as despesas atuais de **${fmtBr(snapshot.totalExpense)}** para acompanhar o alívio gradual!`,
+        mode: 'keep',
+        items: [],
+        usedFallback: true
+      };
+    }
+
+    if (/\b(pendente|pendentes|vencimento|vencimentos|falta pagar)\b/.test(normMsg)) {
+      if (snapshot.pendingBills.length === 0) {
+        return {
+          reply: `✅ Parabéns! Não há nenhuma conta pendente em **${snapshot.selectedMonth}**.`,
+          mode: 'keep',
+          items: [],
+          usedFallback: true
+        };
+      }
+      const lines = snapshot.pendingBills.slice(0, 8).map(
+        (b) => `• **${b.title}** — ${fmtBr(b.amount)} (vence ${b.dueDate.split('-').reverse().join('/')})`
+      );
+      return {
+        reply: `⏳ **Contas Pendentes de ${snapshot.selectedMonth} (${snapshot.pendingBills.length} no total):**\n${lines.join('\n')}\n\nVocê pode dizer *"paguei a [nome da conta]"* para dar baixa direto por aqui!`,
+        mode: 'keep',
+        items: [],
+        usedFallback: true
+      };
+    }
+
+    if (/\b(uber|renda extra|tanque|lote)\b/.test(normMsg)) {
+      const openList = snapshot.openTanksAndBatches.map(
+        (t) => `• **${t.title}:** Lucro parcial ${fmtBr(t.lucroLivre)}`
+      );
+      return {
+        reply: `🚗 **Resumo de Renda Extra (${snapshot.selectedMonth}):**\n• Lucro Livre já fechado: **${fmtBr(snapshot.extraReceivedLucro)}**\n• Lucro em apuração: **${fmtBr(snapshot.extraPendingLucro)}**${
+          openList.length > 0 ? `\n\n**Em aberto agora:**\n${openList.join('\n')}` : '\n\nNenhum tanque ou lote em aberto no momento.'
+        }`,
         mode: 'keep',
         items: [],
         usedFallback: true
@@ -1677,6 +1849,16 @@ export function runLocalSmartFallback({
         const qtyMatch = normMsg.match(/(\d+(?:[.,]\d+)?)\s*(?:kg|quilo|quilos|un|caixa|cx)/i);
         const qtySold = qtyMatch ? Number(qtyMatch[1].replace(',', '.')) : 0;
 
+        const tankMatchedCard = isTankExpense
+          ? cards.find((c) => normMsg.includes(normalizeTextForMatch(c.name.split(' ')[0])))
+          : null;
+        const tankPaymentMethod = tankMatchedCard
+          ? 'Cartão de Crédito'
+          : /\bdinheiro\b/.test(normMsg)
+          ? 'Dinheiro'
+          : /\bdebito\b/.test(normMsg)
+          ? 'Cartão de Débito'
+          : 'PIX';
         const drafts = normalizeAiDraftItems(
           [
             {
@@ -1696,15 +1878,21 @@ export function runLocalSmartFallback({
               purchaseDate: defaultActionDate,
               dueDate: defaultActionDate,
               respectExplicitDueDate: true,
-              paymentMethod: 'PIX',
+              paymentMethod: tankPaymentMethod,
+              cardId: tankMatchedCard?.id || '',
+              linkToTransactions: isTankExpense,
               owner: targetBatch.owner || 'partner1',
-              status: 'paid'
+              status: tankMatchedCard ? 'pending' : 'paid'
             }
           ],
           state
         );
         return {
-          reply: `Lancei direto no **${targetBatch.title}** (${isTankExpense ? 'gasto descontado' : 'ganho somado'})! Confirme ao lado para recalcular o Lucro Livre.`,
+          reply: `Lancei direto no **${targetBatch.title}** (${
+            isTankExpense
+              ? `gasto descontado via ${tankMatchedCard ? tankMatchedCard.name : tankPaymentMethod} e vinculado aos Lançamentos`
+              : 'ganho somado'
+          })! Confirme ao lado para recalcular o Lucro Livre.`,
           mode: currentDrafts.length > 0 ? 'append' : 'replace',
           items: drafts,
           usedFallback: true

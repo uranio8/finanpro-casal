@@ -391,4 +391,62 @@ describe('aiCopilotService', () => {
     expect(splitItems.length).toBeGreaterThanOrEqual(2);
     expect(new Set(splitItems.map((i) => i.category)).size).toBeGreaterThanOrEqual(2);
   });
+
+  it('handles conversational non-JSON replies, card/goal/relief queries, item removal, and linked Uber expenses', () => {
+    const plain = extractJsonFromAiResponse('Seu saldo livre está positivo este mês!');
+    expect(plain.mode).toBe('keep');
+    expect(plain.reply).toContain('saldo livre');
+
+    const richState = {
+      ...mockState,
+      goals: [{ id: 'g1', title: 'Viagem', currentAmount: 1000, targetAmount: 2500 }],
+      extraIncomes: [
+        {
+          id: 'tank-1',
+          type: 'uber',
+          title: 'Tanque Uber — 13/12/2026',
+          date: '2026-11-13',
+          owner: 'partner1',
+          status: 'pending',
+          tankClosed: false,
+          fuelCost: 200,
+          tankLogs: []
+        }
+      ]
+    };
+
+    const cardsAns = runLocalSmartFallback({ userMessage: 'Como estão as faturas dos cartões?', state: richState });
+    expect(cardsAns.mode).toBe('keep');
+    expect(cardsAns.reply).toContain('Inter Platinum');
+    expect(cardsAns.reply).toContain('Nubank Chroma');
+
+    const goalsAns = runLocalSmartFallback({ userMessage: 'Quanto falta para minhas metas?', state: richState });
+    expect(goalsAns.reply).toContain('Viagem');
+    expect(goalsAns.reply).toContain('40%');
+
+    const reliefAns = runLocalSmartFallback({ userMessage: 'Como vai ser o alívio nos próximos meses?', state: richState });
+    expect(reliefAns.reply).toContain('Previsão dos Próximos 3 Meses');
+
+    const uberExpense = runLocalSmartFallback({
+      userMessage: 'Gastei 25 de lanche no uber no Nubank',
+      state: richState
+    });
+    expect(uberExpense.items[0].entryKind).toBe('tank_log');
+    expect(uberExpense.items[0].logKind).toBe('expense');
+    expect(uberExpense.items[0].cardId).toBe('card-nubank');
+    const uberCommit = buildCommitPayloadFromAiDrafts(uberExpense.items, richState);
+    expect(uberCommit.tankLogsToAdd[0].logEntry.linkToTransactions).toBe(true);
+    expect(uberCommit.tankLogsToAdd[0].logEntry.cardId).toBe('card-nubank');
+
+    const draftRemoval = runLocalSmartFallback({
+      userMessage: 'Remove o item 1',
+      currentDrafts: [
+        { draftId: 'd-1', title: 'Item Um', amount: 10, entryKind: 'single', type: 'expense' },
+        { draftId: 'd-2', title: 'Item Dois', amount: 20, entryKind: 'single', type: 'expense' }
+      ],
+      state: richState
+    });
+    expect(draftRemoval.items).toHaveLength(1);
+    expect(draftRemoval.items[0].title).toBe('Item Dois');
+  });
 });

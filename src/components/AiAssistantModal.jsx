@@ -34,11 +34,32 @@ function renderInlineRichText(line) {
 
 function renderRichAiText(text) {
   const lines = String(text || '').split(/\n/);
-  return lines.map((line, i) => (
-    <div key={i} className={i > 0 ? 'ai-bubble-line' : undefined}>
-      {renderInlineRichText(line)}
-    </div>
-  ));
+  return lines.map((line, i) => {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      return <div key={i} className="ai-bubble-spacer" />;
+    }
+    const bulletMatch = trimmed.match(/^(?:•|-|\*)\s+(.+)$/);
+    if (bulletMatch) {
+      return (
+        <div key={i} className="ai-bubble-bullet">
+          <span className="ai-bubble-dot" aria-hidden="true">•</span>
+          <span>{renderInlineRichText(bulletMatch[1])}</span>
+        </div>
+      );
+    }
+    const isHeading = trimmed.startsWith('**') && trimmed.endsWith('**') && trimmed.length > 4;
+    return (
+      <div
+        key={i}
+        className={[i > 0 ? 'ai-bubble-line' : '', isHeading ? 'ai-bubble-heading' : '']
+          .filter(Boolean)
+          .join(' ')}
+      >
+        {renderInlineRichText(line)}
+      </div>
+    );
+  });
 }
 
 export default function AiAssistantModal({

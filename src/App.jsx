@@ -1959,7 +1959,7 @@ export default function App() {
           ? [...extraIncomesToAdd, ...(prev.extraIncomes || [])]
           : [...(prev.extraIncomes || [])];
       let nextGoals = [...(prev.goals || [])];
-      const nextDeletedIds = { ...(prev.deletedIds || {}) };
+      let nextDeletedIds = { ...(prev.deletedIds || {}) };
       const affectedExtraYms = new Set(
         extraIncomesToAdd.map((i) => (i.date ? i.date.slice(0, 7) : prev.selectedMonth)).filter(Boolean)
       );
@@ -1975,8 +1975,17 @@ export default function App() {
             qtySold: Number(logEntry.qtySold) > 0 ? Number(logEntry.qtySold) : 0,
             unit: logEntry.unit || '',
             label: logEntry.label || (logEntry.kind === 'expense' ? '🍔 Merenda' : '🚗 Corridas'),
-            amount: Number(Number(logEntry.amount || 0).toFixed(2))
+            amount: Number(Number(logEntry.amount || 0).toFixed(2)),
+            ...(logEntry.kind === 'expense'
+              ? {
+                  paymentMethod: logEntry.paymentMethod || 'PIX',
+                  cardId:
+                    logEntry.paymentMethod === 'Cartão de Crédito' ? logEntry.cardId || '' : '',
+                  linkToTransactions: Boolean(logEntry.linkToTransactions)
+                }
+              : {})
           };
+          let updatedTankItem = null;
           nextExtraIncomes = nextExtraIncomes.map((item) => {
             if (item.id !== targetTankId) return item;
             if (item.date) affectedExtraYms.add(item.date.slice(0, 7));
@@ -1989,7 +1998,7 @@ export default function App() {
               updatedAt: nowIso
             };
             const bd = computeUberItemBreakdown(updatedDraft);
-            return {
+            updatedTankItem = {
               ...updatedDraft,
               fuelCost: bd.fuelCost,
               purchaseCost: item.type === 'fruits' ? bd.fuelCost : item.purchaseCost,
@@ -1998,7 +2007,18 @@ export default function App() {
               maintenanceReserveAmount: bd.maintenanceReserve,
               amount: bd.lucroLivreSigned
             };
+            return updatedTankItem;
           });
+          if (updatedTankItem && cleanLog.kind === 'expense' && cleanLog.linkToTransactions) {
+            const syncedLinks = syncLinkedUberTransactions(
+              { ...prev, transactions: nextTransactions, deletedIds: nextDeletedIds },
+              updatedTankItem,
+              nowIso
+            );
+            nextTransactions = syncedLinks.transactions;
+            nextDeletedIds = syncedLinks.deletedIds;
+            syncedLinks.affectedMonths.forEach((ym) => affectedMonths.add(ym));
+          }
         });
       }
 
