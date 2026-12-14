@@ -190,10 +190,28 @@ export default function DashboardView({
     [transactions, selectedMonth, ownerFilter]
   );
 
+  const pendingFundedInCdi = useMemo(
+    () =>
+      monthExpenses
+        .filter((t) => t.status === 'pending' && t.alreadyFundedInCdi)
+        .reduce((acc, t) => acc + Number(t.amount || 0), 0),
+    [monthExpenses]
+  );
+
   const totalPendingExpense = Math.max(0, totalExpense - totalPaidExpense);
+  const pendingCashNeeded = Math.max(0, Number((totalPendingExpense - pendingFundedInCdi).toFixed(2)));
+  const netExpenseAgainstIncome = Math.max(
+    0,
+    Number((totalExpense - cdiReserve.netBudgetDelta).toFixed(2))
+  );
   const freeBalance = totalIncome - totalExpense + cdiReserve.netBudgetDelta;
   const paidPercentage = totalExpense > 0 ? Math.round((totalPaidExpense / totalExpense) * 100) : 0;
-  const committedIncomePct = totalIncome > 0 ? Math.round((totalExpense / totalIncome) * 100) : 0;
+  const coveredWithCdiPercentage =
+    totalExpense > 0
+      ? Math.min(100, Math.round(((totalPaidExpense + pendingFundedInCdi) / totalExpense) * 100))
+      : 0;
+  const committedIncomePct =
+    totalIncome > 0 ? Math.round((netExpenseAgainstIncome / totalIncome) * 100) : 0;
 
   const paidCount = monthExpenses.filter((t) => t.status === 'paid').length;
   const totalCount = monthExpenses.length;
@@ -406,7 +424,14 @@ export default function DashboardView({
             <h3 className="progress-motivation">{motivationalMessage}</h3>
           </div>
           <div className="progress-hero-right">
-            <div className="big-pct">{paidPercentage}% quitado</div>
+            <div className="big-pct">
+              {paidPercentage}% quitado
+              {pendingFundedInCdi > 0 && (
+                <small style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>
+                  {coveredWithCdiPercentage}% resolvido com CDI
+                </small>
+              )}
+            </div>
             <button
               className="btn btn-sm btn-outline"
               onClick={() => (onOpenReportModal ? onOpenReportModal() : window.print())}
@@ -431,6 +456,9 @@ export default function DashboardView({
           <span>
             Comprometimento da Renda: <strong>{committedIncomePct}%</strong> da receita total (
             {formatCurrency(totalIncome)})
+            {cdiReserve.netBudgetDelta > 0 && (
+              <> · já descontando {formatCurrency(cdiReserve.netBudgetDelta)} do CDI</>
+            )}
           </span>
         </div>
       </div>
@@ -458,12 +486,33 @@ export default function DashboardView({
           </div>
           <div className="kpi-info">
             <span className="kpi-label">Despesas do Mês</span>
-            <strong className="kpi-value">{formatCurrency(totalExpense)}</strong>
+            <strong className="kpi-value">
+              {cdiReserve.netBudgetDelta > 0
+                ? formatCurrency(netExpenseAgainstIncome)
+                : formatCurrency(totalExpense)}
+            </strong>
             <span className="kpi-sub">
-              Pago: <strong className="text-emerald">{formatCurrency(totalPaidExpense)}</strong> · Falta:{' '}
-              <strong className="text-amber">{formatCurrency(totalPendingExpense)}</strong>
-              {cdiReserve.coveredFromPriorReserve > 0 && (
-                <> · Guardado CDI: <strong className="text-emerald">{formatCurrency(cdiReserve.coveredFromPriorReserve)}</strong></>
+              Pago: <strong className="text-emerald">{formatCurrency(totalPaidExpense)}</strong> ·{' '}
+              {pendingFundedInCdi > 0 ? (
+                <>
+                  Falta (do mês):{' '}
+                  <strong className="text-amber">{formatCurrency(pendingCashNeeded)}</strong> ·{' '}
+                  Guardado CDI:{' '}
+                  <strong className="text-emerald">{formatCurrency(pendingFundedInCdi)}</strong>
+                </>
+              ) : (
+                <>
+                  Falta: <strong className="text-amber">{formatCurrency(totalPendingExpense)}</strong>
+                  {cdiReserve.coveredFromPriorReserve > 0 && (
+                    <>
+                      {' '}
+                      · Guardado CDI:{' '}
+                      <strong className="text-emerald">
+                        {formatCurrency(cdiReserve.coveredFromPriorReserve)}
+                      </strong>
+                    </>
+                  )}
+                </>
               )}
             </span>
           </div>

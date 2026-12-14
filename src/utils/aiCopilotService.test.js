@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   buildCopilotSystemPrompt,
+  buildFinancialSnapshotSummary,
   extractJsonFromAiResponse,
   normalizeAiDraftItems,
   buildCommitPayloadFromAiDrafts,
@@ -448,5 +449,37 @@ describe('aiCopilotService', () => {
     });
     expect(draftRemoval.items).toHaveLength(1);
     expect(draftRemoval.items[0].title).toBe('Item Dois');
+
+    const cdiSnapState = {
+      selectedMonth: '2026-12',
+      couple: { partner1Name: 'Wesley', partner2Name: 'Beatriz', partner1Income: 4000, partner2Income: 0 },
+      transactions: [
+        {
+          id: 'tx-inv-1',
+          type: 'expense',
+          title: 'Fatura Cartão',
+          amount: 5000,
+          dueDate: '2026-12-15',
+          status: 'pending',
+          owner: 'joint',
+          alreadyFundedInCdi: false
+        },
+        {
+          id: 'tx-inv-cdi',
+          type: 'expense',
+          title: 'Compra já guardada no CDI',
+          amount: 1500,
+          dueDate: '2026-12-15',
+          status: 'pending',
+          owner: 'joint',
+          alreadyFundedInCdi: true,
+          fundedMonth: '2026-11'
+        }
+      ]
+    };
+    const snap = buildFinancialSnapshotSummary(cdiSnapState);
+    expect(snap.pendingExpense).toBe(6500);
+    expect(snap.pendingFundedInCdi).toBe(1500);
+    expect(snap.pendingCashNeeded).toBe(5000);
   });
 });

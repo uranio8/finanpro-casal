@@ -491,12 +491,23 @@ export function buildFinancialSnapshotSummary(state = {}) {
     };
   });
 
+  const pendingFundedInCdi = Number(
+    monthExpenses
+      .filter((t) => t.status === 'pending' && t.alreadyFundedInCdi)
+      .reduce((a, t) => a + Number(t.amount || 0), 0)
+      .toFixed(2)
+  );
+  const pendingCashNeeded = Math.max(0, Number((pendingExpense - pendingFundedInCdi).toFixed(2)));
+
   return {
     selectedMonth,
     totalIncome: Number(totalIncome.toFixed(2)),
     totalExpense: Number(totalExpense.toFixed(2)),
     paidExpense: Number(paidExpense.toFixed(2)),
     pendingExpense: Number(pendingExpense.toFixed(2)),
+    pendingFundedInCdi,
+    pendingCashNeeded,
+    cdiNetBudgetDelta: Number((cdiReserve.netBudgetDelta || 0).toFixed(2)),
     freeBalance,
     extraReceivedLucro: Number((extraSummary.totalReceivedLucroLivre || 0).toFixed(2)),
     extraPendingLucro: Number((extraSummary.totalPendingLucroLivre || 0).toFixed(2)),
@@ -581,7 +592,7 @@ RASCUNHO ATUAL EM TELA (stagedDrafts):
 ${draftsSummary}
 
 RESUMO FINANCEIRO REAL DO MÊS (${selectedMonth}):
-- Renda Total: R$ ${snapshot.totalIncome.toFixed(2)} | Despesas Totais: R$ ${snapshot.totalExpense.toFixed(2)} (Pagas: R$ ${snapshot.paidExpense.toFixed(2)} / Faltam: R$ ${snapshot.pendingExpense.toFixed(2)})
+- Renda Total: R$ ${snapshot.totalIncome.toFixed(2)} | Despesas Totais: R$ ${snapshot.totalExpense.toFixed(2)} (Pagas: R$ ${snapshot.paidExpense.toFixed(2)} / Faltam do mês: R$ ${snapshot.pendingCashNeeded.toFixed(2)} / Já guardado CDI p/ pendentes: R$ ${snapshot.pendingFundedInCdi.toFixed(2)})
 - Saldo Livre Previsto: R$ ${snapshot.freeBalance.toFixed(2)} | Renda Extra Lucro Livre (Recebido: R$ ${snapshot.extraReceivedLucro.toFixed(2)} / Em apuração: R$ ${snapshot.extraPendingLucro.toFixed(2)})
 - Faturas e Limites dos Cartões: ${snapshot.cardsSummary.length > 0 ? JSON.stringify(snapshot.cardsSummary) : 'Nenhum'}
 - Melhor cartão hoje (prazo maior): ${snapshot.cardBestHint ? `${snapshot.cardBestHint.name} (fecha dia ${snapshot.cardBestHint.closingDay}, vence dia ${snapshot.cardBestHint.dueDay})` : 'Nenhum'}
@@ -1623,7 +1634,11 @@ export function runLocalSmartFallback({
     }
 
     return {
-      reply: `📊 **Resumo Real de ${snapshot.selectedMonth}:**\n• Renda Total: **${fmtBr(snapshot.totalIncome)}**\n• Despesas: **${fmtBr(snapshot.totalExpense)}** (Pagas: ${fmtBr(snapshot.paidExpense)} · Faltam: ${fmtBr(snapshot.pendingExpense)})\n• Saldo Livre Previsto: **${fmtBr(snapshot.freeBalance)}**\n• Contas pendentes: **${snapshot.pendingBills.length}** · Tanques/Lotes abertos: **${snapshot.openTanksAndBatches.length}**`,
+      reply: `📊 **Resumo Real de ${snapshot.selectedMonth}:**\n• Renda Total: **${fmtBr(snapshot.totalIncome)}**\n• Despesas: **${fmtBr(snapshot.totalExpense)}** (Pagas: ${fmtBr(snapshot.paidExpense)} · Falta do mês: **${fmtBr(snapshot.pendingCashNeeded)}**${
+        snapshot.pendingFundedInCdi > 0
+          ? ` · Já guardado no CDI: **${fmtBr(snapshot.pendingFundedInCdi)}**`
+          : ''
+      })\n• Saldo Livre Previsto: **${fmtBr(snapshot.freeBalance)}**\n• Contas pendentes: **${snapshot.pendingBills.length}** · Tanques/Lotes abertos: **${snapshot.openTanksAndBatches.length}**`,
       mode: 'keep',
       items: [],
       usedFallback: true
