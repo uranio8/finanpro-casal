@@ -632,6 +632,8 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
   let p2Maint = 0;
   let p1ReceivedMaint = 0;
   let p2ReceivedMaint = 0;
+  let p1LinkedCostCoverage = 0;
+  let p2LinkedCostCoverage = 0;
 
   monthExtras.forEach((i) => {
     const bd = getBreakdown(i);
@@ -640,9 +642,22 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
     // Lote aberto no Ceasa ou tanque em giro não gera saldo negativo que reduza lotes já fechados no mês
     const effectiveItemLucro = isRec ? bd.lucroLivre : bd.lucroLivre;
 
+    const linkedFuel =
+      isRec && i.fuelLinkToTransactions && bd.fuelCost > 0 ? bd.fuelCost : 0;
+    const linkedLogs =
+      isRec && Array.isArray(i.tankLogs)
+        ? i.tankLogs
+            .filter((l) => l && l.kind === 'expense' && l.linkToTransactions)
+            .reduce((sum, l) => sum + Math.max(0, Number(l.amount) || 0), 0)
+        : 0;
+    const linkedCoverage = isRec
+      ? Math.min(bd.rawGross, Number((linkedFuel + linkedLogs).toFixed(2)))
+      : 0;
+
     if (i.owner === 'joint') {
       const sp = splitJointAmount(effectiveItemLucro);
       const spMaint = splitJointAmount(bd.maintenanceReserve);
+      const spCov = splitJointAmount(linkedCoverage);
       p1SignedLucroLivre += sp.p1;
       p2SignedLucroLivre += sp.p2;
       p1Maint += spMaint.p1;
@@ -652,6 +667,8 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
         p2ReceivedSigned += sp.p2;
         p1ReceivedMaint += spMaint.p1;
         p2ReceivedMaint += spMaint.p2;
+        p1LinkedCostCoverage += spCov.p1;
+        p2LinkedCostCoverage += spCov.p2;
       }
       if (isTithe) {
         p1TitheableSigned += sp.p1;
@@ -663,6 +680,7 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
       if (isRec) {
         p2ReceivedSigned += effectiveItemLucro;
         p2ReceivedMaint += bd.maintenanceReserve;
+        p2LinkedCostCoverage += linkedCoverage;
       }
       if (isTithe) p2TitheableSigned += effectiveItemLucro;
     } else {
@@ -671,6 +689,7 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
       if (isRec) {
         p1ReceivedSigned += effectiveItemLucro;
         p1ReceivedMaint += bd.maintenanceReserve;
+        p1LinkedCostCoverage += linkedCoverage;
       }
       if (isTithe) p1TitheableSigned += effectiveItemLucro;
     }
@@ -704,12 +723,13 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
 
   const p1ReceivedNet = Math.max(
     0,
-    Number((p1ReceivedLucroLivre - p1ReceivedMaint).toFixed(2))
+    Number((p1ReceivedLucroLivre - p1ReceivedMaint + p1LinkedCostCoverage).toFixed(2))
   );
   const p2ReceivedNet = Math.max(
     0,
-    Number((p2ReceivedLucroLivre - p2ReceivedMaint).toFixed(2))
+    Number((p2ReceivedLucroLivre - p2ReceivedMaint + p2LinkedCostCoverage).toFixed(2))
   );
+  const totalLinkedCostCoverage = Number((p1LinkedCostCoverage + p2LinkedCostCoverage).toFixed(2));
 
   const totalRawGross = Number(
     monthExtras.reduce((a, i) => a + getBreakdown(i).rawGross, 0).toFixed(2)
@@ -893,6 +913,7 @@ export function getMonthlyExtraNetSummary(state, ym, ownerFilter = 'all') {
     totalNet,
     totalReceivedNet,
     totalPendingNet,
+    totalLinkedCostCoverage,
     p1LucroLivre,
     p2LucroLivre,
     p1Net,

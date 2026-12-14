@@ -245,6 +245,9 @@ export default function ExtraIncomeView({
       hoursOrQty: type === 'class' ? 2 : 1,
       unitPrice: type === 'class' ? 90 : 100,
       fuelCost: '',
+      fuelPaymentMethod: 'PIX',
+      fuelCardId: state?.cards?.[0]?.id || '',
+      fuelLinkToTransactions: true,
       owner: defaultOwner,
       status: type === 'uber' || type === 'fruits' ? 'pending' : 'received',
       tankClosed: false,
@@ -329,6 +332,9 @@ export default function ExtraIncomeView({
       hoursOrQty: item.hoursOrQty || 1,
       unitPrice: item.unitPrice || Math.max(0, Number(item.amount || 0)),
       fuelCost: bd.fuelCost > 0 ? bd.fuelCost : '',
+      fuelPaymentMethod: item.fuelPaymentMethod || 'PIX',
+      fuelCardId: item.fuelCardId || state?.cards?.[0]?.id || '',
+      fuelLinkToTransactions: Boolean(item.fuelLinkToTransactions),
       owner: item.owner || 'partner1',
       status: item.status || 'received',
       applyTitheAndOffering: item.applyTitheAndOffering !== false,
@@ -881,7 +887,10 @@ export default function ExtraIncomeView({
           : isFruits
           ? '🍓 Morango'
           : `Corridas — ${wk.full || item.appPlatform || 'Uber'}`,
-      amount: ''
+      amount: '',
+      paymentMethod: 'PIX',
+      cardId: state?.cards?.[0]?.id || '',
+      linkToTransactions: !isFruits && kind === 'expense'
     });
   };
 
@@ -909,7 +918,10 @@ export default function ExtraIncomeView({
       qtySold: Number(logEntry.qtySold) > 0 ? logEntry.qtySold : '',
       date: logEntry.date || item.date || getSmartDefaultDate(),
       label: logEntry.label || '',
-      amount: Number(logEntry.amount || 0)
+      amount: Number(logEntry.amount || 0),
+      paymentMethod: logEntry.paymentMethod || 'PIX',
+      cardId: logEntry.cardId || state?.cards?.[0]?.id || '',
+      linkToTransactions: Boolean(logEntry.linkToTransactions)
     });
   };
 
@@ -923,7 +935,17 @@ export default function ExtraIncomeView({
       qtySold: Number(quickBatchAction.qtySold) > 0 ? Number(quickBatchAction.qtySold) : 0,
       unit: quickBatchAction.unit || '',
       label: quickBatchAction.label,
-      amount: Number(quickBatchAction.amount)
+      amount: Number(quickBatchAction.amount),
+      ...(quickBatchAction.kind === 'expense'
+        ? {
+            paymentMethod: quickBatchAction.paymentMethod || 'PIX',
+            cardId:
+              quickBatchAction.paymentMethod === 'Cartão de Crédito'
+                ? quickBatchAction.cardId || ''
+                : '',
+            linkToTransactions: Boolean(quickBatchAction.linkToTransactions)
+          }
+        : {})
     };
     if (quickBatchAction.editingLogId && onUpdateUberTankLog) {
       onUpdateUberTankLog(quickBatchAction.itemId, quickBatchAction.editingLogId, payload);
@@ -1121,6 +1143,23 @@ export default function ExtraIncomeView({
                         <strong>
                           {isFruits ? '🛒 Compra do Lote' : '⛽ Abastecimento'}
                         </strong>
+                        {!isFruits && batch.fuelLinkToTransactions && (
+                          <small
+                            style={{
+                              marginLeft: '6px',
+                              fontSize: '10.5px',
+                              color: 'var(--primary)',
+                              fontWeight: 600
+                            }}
+                          >
+                            {batch.fuelPaymentMethod === 'Cartão de Crédito'
+                              ? `💳 ${
+                                  (state?.cards || []).find((c) => c.id === batch.fuelCardId)
+                                    ?.name || 'Cartão'
+                                }`
+                              : `⚡ ${batch.fuelPaymentMethod || 'PIX'}`}
+                          </small>
+                        )}
                       </span>
                     </div>
                     <div className="tank-ledger-row-right">
@@ -1163,6 +1202,23 @@ export default function ExtraIncomeView({
                         </span>
                         <span className="tank-ledger-label" title={lg.label}>
                           {lg.label}
+                          {!isFruits && lg.linkToTransactions && (
+                            <small
+                              style={{
+                                marginLeft: '6px',
+                                fontSize: '10.5px',
+                                color: 'var(--primary)',
+                                fontWeight: 600
+                              }}
+                            >
+                              {lg.paymentMethod === 'Cartão de Crédito'
+                                ? `💳 ${
+                                    (state?.cards || []).find((c) => c.id === lg.cardId)?.name ||
+                                    'Cartão'
+                                  }`
+                                : `⚡ ${lg.paymentMethod || 'PIX'}`}
+                            </small>
+                          )}
                         </span>
                       </div>
                       <div className="tank-ledger-row-right">
@@ -1778,6 +1834,87 @@ export default function ExtraIncomeView({
                 </button>
               </div>
             </div>
+
+            {!isFruits && quickBatchAction.kind === 'expense' && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  paddingTop: '10px',
+                  borderTop: '1px dashed var(--border-color)',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: '10px',
+                  alignItems: 'center'
+                }}
+              >
+                <div className="form-group" style={{ marginBottom: 0, minWidth: '140px' }}>
+                  <label htmlFor={`qlog-pay-${batch.id}`} style={{ fontSize: '11px' }}>
+                    Pago com
+                  </label>
+                  <select
+                    id={`qlog-pay-${batch.id}`}
+                    value={quickBatchAction.paymentMethod || 'PIX'}
+                    onChange={(e) =>
+                      setQuickBatchAction((prev) => ({
+                        ...prev,
+                        paymentMethod: e.target.value,
+                        cardId:
+                          e.target.value === 'Cartão de Crédito'
+                            ? prev.cardId || state?.cards?.[0]?.id || ''
+                            : ''
+                      }))
+                    }
+                    style={{ padding: '6px 8px', fontSize: '12px' }}
+                  >
+                    <option value="PIX">⚡ PIX / Conta</option>
+                    <option value="Cartão de Crédito">💳 Cartão de Crédito</option>
+                    <option value="Cartão de Débito">💳 Cartão de Débito</option>
+                    <option value="Dinheiro">💵 Dinheiro</option>
+                  </select>
+                </div>
+
+                {quickBatchAction.paymentMethod === 'Cartão de Crédito' && (
+                  <div className="form-group" style={{ marginBottom: 0, minWidth: '160px' }}>
+                    <label htmlFor={`qlog-card-${batch.id}`} style={{ fontSize: '11px' }}>
+                      Qual Cartão?
+                    </label>
+                    <select
+                      id={`qlog-card-${batch.id}`}
+                      value={quickBatchAction.cardId || ''}
+                      onChange={(e) =>
+                        setQuickBatchAction((prev) => ({ ...prev, cardId: e.target.value }))
+                      }
+                      style={{ padding: '6px 8px', fontSize: '12px' }}
+                    >
+                      {(state?.cards || []).map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <label
+                  htmlFor={`qlog-link-${batch.id}`}
+                  className="checkbox-label"
+                  style={{ fontSize: '12px', marginTop: '14px' }}
+                >
+                  <input
+                    id={`qlog-link-${batch.id}`}
+                    type="checkbox"
+                    checked={Boolean(quickBatchAction.linkToTransactions)}
+                    onChange={(e) =>
+                      setQuickBatchAction((prev) => ({
+                        ...prev,
+                        linkToTransactions: e.target.checked
+                      }))
+                    }
+                  />
+                  <span>Lançar também em Lançamentos &amp; Fatura</span>
+                </label>
+              </div>
+            )}
           </form>
           );
         })()}
@@ -3787,6 +3924,76 @@ export default function ExtraIncomeView({
                         Preenchida automaticamente ao clicar em Fechar Tanque
                       </small>
                     </div>
+                  </div>
+
+                  <div
+                    className="installment-plan-box"
+                    style={{ marginTop: '4px', marginBottom: '10px' }}
+                  >
+                    <div className="form-grid-2">
+                      <div className="form-group" style={{ marginBottom: 0 }}>
+                        <label htmlFor="ext-fuel-pay">Como pagou o Abastecimento?</label>
+                        <select
+                          id="ext-fuel-pay"
+                          value={form.fuelPaymentMethod || 'PIX'}
+                          onChange={(e) =>
+                            setForm((prev) => ({
+                              ...prev,
+                              fuelPaymentMethod: e.target.value,
+                              fuelCardId:
+                                e.target.value === 'Cartão de Crédito'
+                                  ? prev.fuelCardId || state?.cards?.[0]?.id || ''
+                                  : ''
+                            }))
+                          }
+                        >
+                          <option value="PIX">⚡ PIX / Conta</option>
+                          <option value="Cartão de Crédito">💳 Cartão de Crédito</option>
+                          <option value="Cartão de Débito">💳 Cartão de Débito</option>
+                          <option value="Dinheiro">💵 Dinheiro</option>
+                        </select>
+                      </div>
+
+                      {form.fuelPaymentMethod === 'Cartão de Crédito' && (
+                        <div className="form-group" style={{ marginBottom: 0 }}>
+                          <label htmlFor="ext-fuel-card">Qual Cartão usou?</label>
+                          <select
+                            id="ext-fuel-card"
+                            value={form.fuelCardId || ''}
+                            onChange={(e) =>
+                              setForm((prev) => ({ ...prev, fuelCardId: e.target.value }))
+                            }
+                          >
+                            {(state?.cards || []).map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                    </div>
+                    <label
+                      htmlFor="ext-fuel-link"
+                      className="checkbox-label"
+                      style={{ marginTop: '10px', fontSize: '12.5px' }}
+                    >
+                      <input
+                        id="ext-fuel-link"
+                        type="checkbox"
+                        checked={Boolean(form.fuelLinkToTransactions)}
+                        onChange={(e) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            fuelLinkToTransactions: e.target.checked
+                          }))
+                        }
+                      />
+                      <span>
+                        Registrar abastecimento automaticamente em{' '}
+                        <strong>Lançamentos &amp; Fatura do Cartão</strong>
+                      </span>
+                    </label>
                   </div>
 
                   <div className="installment-plan-box" style={{ marginTop: '4px' }}>

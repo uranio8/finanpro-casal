@@ -1094,6 +1094,127 @@ export default function App() {
   };
 
   // Extra Income Handlers
+  const syncLinkedUberTransactions = (prevState, extraItem, nowIso) => {
+    if (!extraItem || extraItem.type !== 'uber') {
+      return {
+        transactions: prevState.transactions || [],
+        deletedIds: prevState.deletedIds || {},
+        affectedMonths: []
+      };
+    }
+
+    const cards = prevState.cards || [];
+    const existingTxs = prevState.transactions || [];
+    const desiredMap = new Map();
+    const affectedMonths = new Set();
+    if (extraItem.date) affectedMonths.add(extraItem.date.slice(0, 7));
+
+    const buildLinkedTx = ({
+      id,
+      title,
+      category,
+      purchaseDate,
+      amount,
+      paymentMethod,
+      cardId,
+      logId = null
+    }) => {
+      const method = paymentMethod || 'PIX';
+      const isCard = method === 'Cartão de Crédito';
+      const card = isCard ? cards.find((c) => c.id === cardId) : null;
+      const dueDate =
+        isCard && card ? computeCardInvoiceDueDate(purchaseDate, card) : purchaseDate;
+      if (dueDate) affectedMonths.add(dueDate.slice(0, 7));
+      const existing = existingTxs.find((t) => t.id === id);
+      const keepPaid = existing && existing.status === 'paid' && existing.paidDate;
+      return {
+        id,
+        title,
+        type: 'expense',
+        category,
+        amount: Number(Number(amount).toFixed(2)),
+        dueDate,
+        purchaseDate,
+        paidDate: isCard ? (keepPaid ? existing.paidDate : '') : purchaseDate,
+        status: isCard ? (keepPaid ? 'paid' : 'pending') : 'paid',
+        owner: extraItem.owner || 'partner1',
+        paidBy: extraItem.owner === 'partner2' ? 'partner2' : 'partner1',
+        paymentMethod: method,
+        cardId: isCard ? cardId || '' : '',
+        linkedUberTankId: extraItem.id,
+        linkedTankLogId: logId,
+        notes: `Gerado automaticamente pelo Diário Uber (${extraItem.appPlatform || 'Uber'})`,
+        updatedAt: nowIso
+      };
+    };
+
+    const fuelAmount = Number(extraItem.fuelCost || 0);
+    if (extraItem.fuelLinkToTransactions && fuelAmount > 0 && extraItem.date) {
+      const fuelId = `tx-uber-fuel-${extraItem.id}`;
+      desiredMap.set(
+        fuelId,
+        buildLinkedTx({
+          id: fuelId,
+          title: `⛽ Abastecimento ${extraItem.appPlatform || 'Uber'}`,
+          category: 'transporte',
+          purchaseDate: extraItem.date,
+          amount: fuelAmount,
+          paymentMethod: extraItem.fuelPaymentMethod || 'PIX',
+          cardId: extraItem.fuelCardId || ''
+        })
+      );
+    }
+
+    (extraItem.tankLogs || []).forEach((log) => {
+      if (!log || log.kind !== 'expense' || !log.linkToTransactions || Number(log.amount) <= 0) {
+        return;
+      }
+      const logId = `tx-uber-log-${log.id}`;
+      const logDate = log.date || extraItem.date;
+      const isFuelLabel = /combust|gasol|etanol|abastec|gnv|óleo|oleo/i.test(log.label || '');
+      desiredMap.set(
+        logId,
+        buildLinkedTx({
+          id: logId,
+          title: `${log.label || '🍔 Merenda / Rua'} (${extraItem.appPlatform || 'Uber'})`,
+          category: isFuelLabel ? 'transporte' : 'mercado',
+          purchaseDate: logDate,
+          amount: Number(log.amount),
+          paymentMethod: log.paymentMethod || 'PIX',
+          cardId: log.cardId || '',
+          logId: log.id
+        })
+      );
+    });
+
+    const nextDeletedIds = { ...(prevState.deletedIds || {}) };
+    const nextTransactions = [];
+    existingTxs.forEach((tx) => {
+      if (tx.linkedUberTankId === extraItem.id) {
+        if (tx.dueDate) affectedMonths.add(tx.dueDate.slice(0, 7));
+        if (desiredMap.has(tx.id)) {
+          nextTransactions.push(desiredMap.get(tx.id));
+          desiredMap.delete(tx.id);
+        } else {
+          nextDeletedIds[tx.id] = nowIso;
+        }
+      } else {
+        nextTransactions.push(tx);
+      }
+    });
+
+    desiredMap.forEach((tx) => {
+      delete nextDeletedIds[tx.id];
+      nextTransactions.push(tx);
+    });
+
+    return {
+      transactions: nextTransactions,
+      deletedIds: nextDeletedIds,
+      affectedMonths: Array.from(affectedMonths).filter(Boolean)
+    };
+  };
+
   const handleAddExtraIncome = (itemData, companionNextMonthItem = null) => {
     const baseTs = Date.now();
     const nowIso = new Date().toISOString();
@@ -1118,19 +1239,22 @@ export default function App() {
         ...prev,
         extraIncomes: nextExtraIncomes
       };
+      const syncedLinks = syncLinkedUberTransactions(nextState, newItem, nowIso);
       nextState = {
         ...nextState,
-        transactions: syncMonthIncomeAndTitheTransactions(nextState, targetYm)
+        transactions: syncedLinks.transactions,
+        deletedIds: syncedLinks.deletedIds
       };
+      const monthsToSync = new Set([targetYm, ...syncedLinks.affectedMonths]);
       if (companionNextMonthItem?.date) {
-        const compYm = companionNextMonthItem.date.slice(0, 7);
-        if (compYm !== targetYm) {
-          nextState = {
-            ...nextState,
-            transactions: syncMonthIncomeAndTitheTransactions(nextState, compYm)
-          };
-        }
+        monthsToSync.add(companionNextMonthItem.date.slice(0, 7));
       }
+      monthsToSync.forEach((ym) => {
+        nextState = {
+          ...nextState,
+          transactions: syncMonthIncomeAndTitheTransactions(nextState, ym)
+        };
+      });
       return nextState;
     });
     showToast(
@@ -1152,23 +1276,27 @@ export default function App() {
       const oldItem = (prev.extraIncomes || []).find((i) => i.id === updatedItem.id);
       const oldYm = oldItem?.date ? oldItem.date.slice(0, 7) : prev.selectedMonth;
       const newYm = updatedItem.date ? updatedItem.date.slice(0, 7) : prev.selectedMonth;
+      const mergedItem = oldItem ? { ...oldItem, ...updatedItem, updatedAt: nowIso } : updatedItem;
       const nextExtraIncomes = (prev.extraIncomes || []).map((i) =>
-        i.id === updatedItem.id ? { ...i, ...updatedItem, updatedAt: nowIso } : i
+        i.id === updatedItem.id ? mergedItem : i
       );
       let nextState = {
         ...prev,
         extraIncomes: nextExtraIncomes
       };
+      const syncedLinks = syncLinkedUberTransactions(nextState, mergedItem, nowIso);
       nextState = {
         ...nextState,
-        transactions: syncMonthIncomeAndTitheTransactions(nextState, oldYm)
+        transactions: syncedLinks.transactions,
+        deletedIds: syncedLinks.deletedIds
       };
-      if (newYm !== oldYm) {
+      const monthsToSync = new Set([oldYm, newYm, ...syncedLinks.affectedMonths]);
+      monthsToSync.forEach((ym) => {
         nextState = {
           ...nextState,
-          transactions: syncMonthIncomeAndTitheTransactions(nextState, newYm)
+          transactions: syncMonthIncomeAndTitheTransactions(nextState, ym)
         };
-      }
+      });
       return nextState;
     });
     showToast('Registro de renda extra atualizado com sucesso! ✨');
@@ -1246,15 +1374,29 @@ export default function App() {
       const targetItem = (prev.extraIncomes || []).find((i) => i.id === itemId);
       const targetYm = targetItem?.date ? targetItem.date.slice(0, 7) : prev.selectedMonth;
       const nextExtraIncomes = (prev.extraIncomes || []).filter((i) => i.id !== itemId);
-      const nextState = {
+      const nextDeletedIds = { ...(prev.deletedIds || {}), [itemId]: nowIso };
+      const monthsToSync = new Set([targetYm]);
+      const remainingTransactions = (prev.transactions || []).filter((tx) => {
+        if (tx.linkedUberTankId === itemId) {
+          nextDeletedIds[tx.id] = nowIso;
+          if (tx.dueDate) monthsToSync.add(tx.dueDate.slice(0, 7));
+          return false;
+        }
+        return true;
+      });
+      let nextState = {
         ...prev,
-        deletedIds: { ...(prev.deletedIds || {}), [itemId]: nowIso },
-        extraIncomes: nextExtraIncomes
+        deletedIds: nextDeletedIds,
+        extraIncomes: nextExtraIncomes,
+        transactions: remainingTransactions
       };
-      return {
-        ...nextState,
-        transactions: syncMonthIncomeAndTitheTransactions(nextState, targetYm)
-      };
+      monthsToSync.forEach((ym) => {
+        nextState = {
+          ...nextState,
+          transactions: syncMonthIncomeAndTitheTransactions(nextState, ym)
+        };
+      });
+      return nextState;
     });
     showToast('Registro de renda extra removido.', { undoSnapshotId: snap?.id });
   };
@@ -1341,13 +1483,21 @@ export default function App() {
       label:
         (logEntry.label || '').trim() ||
         (logEntry.kind === 'expense' ? '🍔 Merenda / Rua' : '💰 Venda / Ganho'),
-      amount: Number(Number(logEntry.amount).toFixed(2))
+      amount: Number(Number(logEntry.amount).toFixed(2)),
+      ...(logEntry.kind === 'expense'
+        ? {
+            paymentMethod: logEntry.paymentMethod || 'PIX',
+            cardId: logEntry.paymentMethod === 'Cartão de Crédito' ? logEntry.cardId || '' : '',
+            linkToTransactions: Boolean(logEntry.linkToTransactions)
+          }
+        : {})
     };
 
     setState((prev) => {
       const targetItem = (prev.extraIncomes || []).find((i) => i.id === tankId);
       if (!targetItem) return prev;
       const targetYm = targetItem.date ? targetItem.date.slice(0, 7) : prev.selectedMonth;
+      let updatedTankForLinks = null;
 
       const nextExtraIncomes = (prev.extraIncomes || []).map((item) => {
         if (item.id !== tankId) return item;
@@ -1387,7 +1537,7 @@ export default function App() {
           updatedAt: nowIso
         };
         const bd = computeUberItemBreakdown(updatedDraft);
-        return {
+        updatedTankForLinks = {
           ...updatedDraft,
           fuelCost: bd.fuelCost,
           purchaseCost: item.type === 'fruits' ? bd.fuelCost : item.purchaseCost,
@@ -1396,12 +1546,29 @@ export default function App() {
           maintenanceReserveAmount: bd.maintenanceReserve,
           amount: bd.lucroLivreSigned
         };
+        return updatedTankForLinks;
       });
 
-      const nextState = {
+      let nextState = {
         ...prev,
         extraIncomes: nextExtraIncomes
       };
+      if (updatedTankForLinks) {
+        const syncedLinks = syncLinkedUberTransactions(nextState, updatedTankForLinks, nowIso);
+        nextState = {
+          ...nextState,
+          transactions: syncedLinks.transactions,
+          deletedIds: syncedLinks.deletedIds
+        };
+        const monthsToSync = new Set([targetYm, ...syncedLinks.affectedMonths]);
+        monthsToSync.forEach((ym) => {
+          nextState = {
+            ...nextState,
+            transactions: syncMonthIncomeAndTitheTransactions(nextState, ym)
+          };
+        });
+        return nextState;
+      }
       return {
         ...nextState,
         transactions: syncMonthIncomeAndTitheTransactions(nextState, targetYm)
@@ -1421,6 +1588,7 @@ export default function App() {
       const targetItem = (prev.extraIncomes || []).find((i) => i.id === tankId);
       if (!targetItem) return prev;
       const targetYm = targetItem.date ? targetItem.date.slice(0, 7) : prev.selectedMonth;
+      let updatedTankForLinks = null;
 
       const nextExtraIncomes = (prev.extraIncomes || []).map((item) => {
         if (item.id !== tankId || !Array.isArray(item.tankLogs)) return item;
@@ -1433,19 +1601,36 @@ export default function App() {
           updatedAt: nowIso
         };
         const bd = computeUberItemBreakdown(updatedDraft);
-        return {
+        updatedTankForLinks = {
           ...updatedDraft,
           grossAmount: bd.rawGross,
           extraStreetCost: bd.streetCost,
           maintenanceReserveAmount: bd.maintenanceReserve,
           amount: bd.lucroLivreSigned
         };
+        return updatedTankForLinks;
       });
 
-      const nextState = {
+      let nextState = {
         ...prev,
         extraIncomes: nextExtraIncomes
       };
+      if (updatedTankForLinks) {
+        const syncedLinks = syncLinkedUberTransactions(nextState, updatedTankForLinks, nowIso);
+        nextState = {
+          ...nextState,
+          transactions: syncedLinks.transactions,
+          deletedIds: syncedLinks.deletedIds
+        };
+        const monthsToSync = new Set([targetYm, ...syncedLinks.affectedMonths]);
+        monthsToSync.forEach((ym) => {
+          nextState = {
+            ...nextState,
+            transactions: syncMonthIncomeAndTitheTransactions(nextState, ym)
+          };
+        });
+        return nextState;
+      }
       return {
         ...nextState,
         transactions: syncMonthIncomeAndTitheTransactions(nextState, targetYm)
@@ -1461,6 +1646,7 @@ export default function App() {
       const targetItem = (prev.extraIncomes || []).find((i) => i.id === tankId);
       if (!targetItem || !Array.isArray(targetItem.tankLogs)) return prev;
       const targetYm = targetItem.date ? targetItem.date.slice(0, 7) : prev.selectedMonth;
+      let updatedTankForLinks = null;
 
       const nextExtraIncomes = (prev.extraIncomes || []).map((item) => {
         if (item.id !== tankId || !Array.isArray(item.tankLogs)) return item;
@@ -1479,7 +1665,25 @@ export default function App() {
                     : l.qtySold,
                 unit: updatedEntry.unit !== undefined ? updatedEntry.unit : l.unit,
                 label: (updatedEntry.label || '').trim() || l.label,
-                amount: Number(Number(updatedEntry.amount).toFixed(2))
+                amount: Number(Number(updatedEntry.amount).toFixed(2)),
+                ...(updatedEntry.kind === 'expense' || l.kind === 'expense'
+                  ? {
+                      paymentMethod:
+                        updatedEntry.paymentMethod !== undefined
+                          ? updatedEntry.paymentMethod
+                          : l.paymentMethod || 'PIX',
+                      cardId:
+                        (updatedEntry.paymentMethod ?? l.paymentMethod) === 'Cartão de Crédito'
+                          ? updatedEntry.cardId !== undefined
+                            ? updatedEntry.cardId
+                            : l.cardId || ''
+                          : '',
+                      linkToTransactions:
+                        updatedEntry.linkToTransactions !== undefined
+                          ? Boolean(updatedEntry.linkToTransactions)
+                          : Boolean(l.linkToTransactions)
+                    }
+                  : {})
               }
             : l
         );
@@ -1491,7 +1695,7 @@ export default function App() {
           updatedAt: nowIso
         };
         const bd = computeUberItemBreakdown(updatedDraft);
-        return {
+        updatedTankForLinks = {
           ...updatedDraft,
           fuelCost: bd.fuelCost,
           purchaseCost: item.type === 'fruits' ? bd.fuelCost : item.purchaseCost,
@@ -1500,12 +1704,29 @@ export default function App() {
           maintenanceReserveAmount: bd.maintenanceReserve,
           amount: bd.lucroLivreSigned
         };
+        return updatedTankForLinks;
       });
 
-      const nextState = {
+      let nextState = {
         ...prev,
         extraIncomes: nextExtraIncomes
       };
+      if (updatedTankForLinks) {
+        const syncedLinks = syncLinkedUberTransactions(nextState, updatedTankForLinks, nowIso);
+        nextState = {
+          ...nextState,
+          transactions: syncedLinks.transactions,
+          deletedIds: syncedLinks.deletedIds
+        };
+        const monthsToSync = new Set([targetYm, ...syncedLinks.affectedMonths]);
+        monthsToSync.forEach((ym) => {
+          nextState = {
+            ...nextState,
+            transactions: syncMonthIncomeAndTitheTransactions(nextState, ym)
+          };
+        });
+        return nextState;
+      }
       return {
         ...nextState,
         transactions: syncMonthIncomeAndTitheTransactions(nextState, targetYm)

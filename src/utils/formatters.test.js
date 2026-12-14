@@ -746,5 +746,55 @@ describe('getNextUberWorkWeek & getTankClosedDate', () => {
     expect(getTankClosedDate({ ...closedTank, closedDate: '2026-12-12' })).toBe('2026-12-12');
     expect(getTankClosedDate({ id: 'u3', type: 'uber', date: '2026-12-13', tankClosed: false })).toBe('');
   });
+
+  it('adds linked Uber expense coverage to receivedNet without inflating titheableNet', () => {
+    const state = {
+      couple: { partner1Name: 'Wesley', partner2Name: 'Beatriz' },
+      extraIncomes: [
+        {
+          id: 'uber-linked-1',
+          type: 'uber',
+          date: '2026-12-13',
+          weekOfMonth: 'Semana 3',
+          owner: 'partner1',
+          status: 'received',
+          tankClosed: true,
+          applyTitheAndOffering: true,
+          fuelCost: 200,
+          fuelLinkToTransactions: true,
+          fuelPaymentMethod: 'Cartão de Crédito',
+          fuelCardId: 'card-nubank',
+          maintenanceReservePct: 10,
+          tankLogs: [
+            { id: 'e1', kind: 'earning', date: '2026-12-14', amount: 500 },
+            {
+              id: 's1',
+              kind: 'expense',
+              date: '2026-12-14',
+              amount: 30,
+              linkToTransactions: true,
+              paymentMethod: 'PIX'
+            },
+            {
+              id: 's2',
+              kind: 'expense',
+              date: '2026-12-14',
+              amount: 20,
+              linkToTransactions: false
+            }
+          ]
+        }
+      ]
+    };
+
+    const summary = getMonthlyExtraNetSummary(state, '2026-12');
+    // Bruto = 500, Combustível = 200, Merendas = 50 -> Lucro Livre = 250; Manut 10% = 25 -> Líquido = 225
+    expect(summary.totalReceivedLucroLivre).toBe(250);
+    expect(summary.p1TitheableNet).toBe(250);
+    // Despesas vinculadas em Lançamentos = 200 (combustível) + 30 (merenda PIX) = 230
+    expect(summary.totalLinkedCostCoverage).toBe(230);
+    // Saldo Livre recebe 225 + 230 = 455 (que menos os 230 de despesa nos Lançamentos resulta exatamente em 225)
+    expect(summary.totalReceivedNet).toBe(455);
+  });
 });
 
